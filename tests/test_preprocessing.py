@@ -1,18 +1,136 @@
-"""Test cho preprocessing.py (pytest). Người phụ trách: B."""
 from __future__ import annotations
 
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from src import config, preprocessing
 
 
-def test_extract_year():
-    """Tách đúng năm từ tiêu đề, xử lý tiêu đề không có năm."""
-    raise NotImplementedError
+@pytest.fixture
+def ratings() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            config.COL_USER: [1, 1, 1, 2, 2, 2],
+            config.COL_ITEM: [10, 20, 30, 10, 20, 30],
+            config.COL_RATING: [5.0, 4.0, 3.0, 4.0, 2.0, 5.0],
+            config.COL_TS: [
+                1577836800,
+                1580515200,
+                1583020800,
+                1577836800,
+                1580515200,
+                1583020800,
+            ],
+            config.COL_TITLE: [
+                "Movie A (2000)",
+                "Movie B (2001)",
+                "Untitled",
+                "Movie A (2000)",
+                "Movie B (2001)",
+                "Untitled",
+            ],
+            config.COL_GENRES: [
+                "Action|Comedy",
+                "Drama",
+                "(no genres listed)",
+                "Action|Comedy",
+                "Drama",
+                None,
+            ],
+        }
+    )
 
 
-def test_split_no_leakage():
-    """Mọi timestamp test của user >= timestamp train của user đó."""
-    raise NotImplementedError
+def test_clean_data_deduplicates_drops_missing_and_converts_timestamp() -> None:
+    raw = pd.DataFrame(
+        {
+            config.COL_USER: [1, 1, 2, 3],
+            config.COL_ITEM: [10, 10, 20, 30],
+            config.COL_RATING: [5.0, 5.0, None, 2.0],
+            config.COL_TS: [1577836800, 1577836800, 1580515200, "invalid"],
+            config.COL_TITLE: ["Movie (2000)", "Movie (2000)", "Other (2001)", "Bad"],
+            config.COL_GENRES: ["Action", "Action", "Drama", "Drama"],
+        }
+    )
+
+    cleaned = preprocessing.clean_data(raw)
+
+    assert len(cleaned) == 1
+    assert cleaned.loc[0, config.COL_TS] == pd.Timestamp("2020-01-01")
 
 
-def test_filter_sparse_stable():
-    """Sau lọc, mọi user/phim đều đạt ngưỡng tối thiểu."""
-    raise NotImplementedError
+def test_extract_year_and_split_genres(ratings: pd.DataFrame) -> None:
+    prepared = preprocessing.split_genres(preprocessing.extract_year(ratings))
+
+    assert prepared["year"].iloc[:2].tolist() == [2000, 2001]
+    assert pd.isna(prepared["year"].iloc[2])
+    assert prepared["genre_list"].iloc[0] == ["Action", "Comedy"]
+    assert prepared["genre_list"].iloc[2] == []
+    assert prepared["genre_list"].iloc[5] == []
+
+
+def test_split_no_temporal_leakage(ratings: pd.DataFrame) -> None:
+    train, test = preprocessing.train_test_split_temporal(ratings, ratio=0.67)
+
+    assert len(train) == 4
+    assert len(test) == 2
+    latest_train = train.groupby(config.COL_USER)[config.COL_TS].max()
+    earliest_test = test.groupby(config.COL_USER)[config.COL_TS].min()
+    assert (earliest_test >= latest_train).all()
+
+
+def test_leave_one_out_keeps_latest_rating_for_each_user(ratings: pd.DataFrame) -> None:
+    train, test = preprocessing.leave_one_out_split(ratings)
+
+    assert len(test) == ratings[config.COL_USER].nunique()
+    assert test.groupby(config.COL_USER)[config.COL_TS].first().eq(1583020800).all()
+    assert len(train) + len(test) == len(ratings)
+
+
+def test_filter_sparse_repeats_until_both_thresholds_hold() -> None:
+    sparse = pd.DataFrame(
+        {
+            config.COL_USER: [1, 1, 1, 2, 2],
+            config.COL_ITEM: [10, 10, 20, 20, 30],
+        }
+    )
+
+    filtered = preprocessing.filter_sparse(sparse, min_user=2, min_movie=2)
+
+    assert set(filtered[config.COL_USER]) == {1}
+    assert set(filtered[config.COL_ITEM]) == {10}
+    assert filtered[config.COL_USER].value_counts().min() >= 2
+    assert filtered[config.COL_ITEM].value_counts().min() >= 2
+
+
+def test_build_id_maps_round_trips_identifiers(ratings: pd.DataFrame) -> None:
+    user_to_index, index_to_user, movie_to_index, index_to_movie = (
+        preprocessing.build_id_maps(ratings)
+    )
+
+    assert user_to_index == {1: 0, 2: 1}
+    assert index_to_user == {0: 1, 1: 2}
+    assert movie_to_index == {10: 0, 20: 1, 30: 2}
+    assert index_to_movie == {0: 10, 1: 20, 2: 30}
+
+
+def test_save_and_load_processed(
+    ratings: pd.DataFrame, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    train, test = preprocessing.train_test_split_temporal(ratings)
+    movies = ratings[[config.COL_ITEM, config.COL_TITLE]].drop_duplicates()
+    monkeypatch.setattr(preprocessing, "PROCESSED_DIR", tmp_path)
+
+    preprocessing.save_processed(train, test, movies)
+    loaded_train, loaded_test, loaded_movies = preprocessing.load_processed()
+
+    pd.testing.assert_frame_equal(train, loaded_train)
+    pd.testing.assert_frame_equal(test, loaded_test)
+    pd.testing.assert_frame_equal(movies, loaded_movies)
+
+
+def test_rejects_invalid_split_ratio(ratings: pd.DataFrame) -> None:
+    with pytest.raises(ValueError, match="ratio"):
+        preprocessing.train_test_split_temporal(ratings, ratio=1.1)
