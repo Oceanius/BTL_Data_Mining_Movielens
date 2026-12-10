@@ -9,20 +9,52 @@ class PopularityRecommender(BaseRecommender):
 
     def __init__(self, strategy: str = "bayesian", min_votes: int = 20):
         """strategy: "count" (số lượt), "mean" (rating TB) hoặc "bayesian" (trung bình có damping)."""
-        raise NotImplementedError
+        if strategy not in ["count", "mean", "bayesian"]:
+            raise ValueError(f"Chiến lược {strategy} không hợp lệ.")
+        self.strategy = strategy
+        self.min_votes = min_votes
+        self.item_scores_: dict[int, float] = {}
+        self.ranked_items_: list[int] = []
+        self.user_seen_: dict[int, set[int]] = {}
 
-    def fit(self, train_df):
+    def fit(self, train_df: pd.DataFrame):
         """Tính điểm phổ biến của từng phim và sắp xếp sẵn."""
-        raise NotImplementedError
+        stats = train_df.groupby("movieId")["rating"].agg(["count", "mean"])
+        global_mean = float(train_df["rating"].mean())
+        m = self.min_votes
+
+        if self.strategy == "count":
+            scores = stats["count"].astype(float)
+        elif self.strategy == "mean":
+            filtered = stats[stats["count"] >= m]
+            if filtered.empty:
+                filtered = stats
+            scores = filtered["mean"].astype(float)
+        else:  # bayesian (IMDB weighted rating)
+            v = stats["count"]
+            r = stats["mean"]
+            scores = (v / (v + m)) * r + (m / (v + m)) * global_mean
+
+        scores = scores.sort_values(ascending=False)
+        self.item_scores_ = {int(mid): float(sc) for mid, sc in scores.items()}
+        self.ranked_items_ = list(self.item_scores_.keys())
+        self.user_seen_ = (
+            train_df.groupby("userId")["movieId"]
+            .apply(lambda s: set(int(x) for x in s))
+            .to_dict()
+        )
+        return self
 
     def recommend(self, user_id: int, k: int = 10, exclude_seen: bool = True) -> list:
         """Lấy top phim chưa xem theo bảng xếp hạng."""
-        raise NotImplementedError
+        seen = self.user_seen_.get(user_id, set()) if exclude_seen else set()
+        recs = [mid for mid in self.ranked_items_ if mid not in seen]
+        return recs[:k]
 
     def score_items(self, user_id: int) -> dict:
         """Trả về điểm phổ biến của mọi phim."""
-        raise NotImplementedError
+        return dict(self.item_scores_)
 
     def top_movies(self, n: int = 10) -> list:
         """Top n phim toàn cục (dùng cho cold-start user mới)."""
-        raise NotImplementedError
+        return self.ranked_items_[:n]
