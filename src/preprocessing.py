@@ -1,49 +1,194 @@
 """Bước 3: Tiền xử lý và chia train/test. Người phụ trách: B (split do A chạy và chia sẻ cho cả nhóm)."""
+
 from __future__ import annotations
 
 import pandas as pd
 
+from .config import (
+    COL_GENRES,
+    COL_ITEM,
+    COL_RATING,
+    COL_TITLE,
+    COL_TS,
+    COL_USER,
+    PROCESSED_DIR,
+    TRAIN_RATIO,
+)
+
+
+def _require_columns(df: pd.DataFrame, columns: list[str]) -> None:
+    missing = [column for column in columns if column not in df.columns]
+    if missing:
+        raise ValueError(f"DataFrame thiếu các cột bắt buộc: {', '.join(missing)}")
+
+
+def _parse_genres(value: object) -> list[str]:
+    if not isinstance(value, str) or not value or value == "(no genres listed)":
+        return []
+    return list(
+        dict.fromkeys(
+            genre
+            for genre in value.split("|")
+            if genre and genre != "(no genres listed)"
+        )
+    )
+
 
 def clean_data(df: pd.DataFrame) -> pd.DataFrame:
     """Bỏ dòng trùng, xử lý giá trị thiếu, chuyển timestamp (giây) sang datetime."""
-    raise NotImplementedError
+    _require_columns(df, [COL_USER, COL_ITEM, COL_RATING, COL_TS])
+    required_data = [COL_USER, COL_ITEM, COL_RATING, COL_TS]
+    required_data.extend(
+        column for column in (COL_TITLE, COL_GENRES) if column in df.columns
+    )
+
+    cleaned = df.drop_duplicates().dropna(subset=required_data).copy()
+    if pd.api.types.is_numeric_dtype(cleaned[COL_TS]):
+        cleaned[COL_TS] = pd.to_datetime(cleaned[COL_TS], unit="s", errors="coerce")
+    else:
+        timestamps = pd.to_datetime(cleaned[COL_TS], errors="coerce")
+        numeric_timestamps = pd.to_numeric(cleaned[COL_TS], errors="coerce")
+        numeric_mask = numeric_timestamps.notna()
+        timestamps.loc[numeric_mask] = pd.to_datetime(
+            numeric_timestamps.loc[numeric_mask],
+            unit="s",
+            errors="coerce",
+        )
+        cleaned[COL_TS] = timestamps
+
+    return cleaned.dropna(subset=[COL_TS]).reset_index(drop=True)
 
 
 def extract_year(df: pd.DataFrame) -> pd.DataFrame:
     """Dùng regex tách năm phát hành từ title (vd "Toy Story (1995)") thành cột year."""
-    raise NotImplementedError
+    _require_columns(df, [COL_TITLE])
+    result = df.copy()
+    year_strings = (
+        result[COL_TITLE]
+        .astype("string")
+        .str.extract(
+            r"\((\d{4})\)\s*$",
+            expand=False,
+        )
+    )
+    result["year"] = pd.to_numeric(year_strings, errors="coerce").astype("Int64")
+    return result
 
 
 def split_genres(df: pd.DataFrame) -> pd.DataFrame:
     """Tách cột genres (ngăn cách bởi dấu gạch đứng) thành cột genre_list kiểu list."""
-    raise NotImplementedError
+    _require_columns(df, [COL_GENRES])
+    result = df.copy()
+    result["genre_list"] = result[COL_GENRES].map(_parse_genres)
+    return result
 
 
 def filter_sparse(df: pd.DataFrame, min_user: int, min_movie: int) -> pd.DataFrame:
     """Lọc lặp user/phim quá ít rating cho tới khi cả hai điều kiện cùng thỏa."""
-    raise NotImplementedError
+    _require_columns(df, [COL_USER, COL_ITEM])
+    if min_user < 0 or min_movie < 0:
+        raise ValueError("min_user và min_movie phải lớn hơn hoặc bằng 0")
+
+    filtered = df.copy()
+    while not filtered.empty:
+        user_counts = filtered[COL_USER].value_counts()
+        movie_counts = filtered[COL_ITEM].value_counts()
+        keep_users = user_counts[user_counts >= min_user].index
+        keep_movies = movie_counts[movie_counts >= min_movie].index
+        next_filtered = filtered[
+            filtered[COL_USER].isin(keep_users) & filtered[COL_ITEM].isin(keep_movies)
+        ]
+        if len(next_filtered) == len(filtered):
+            break
+        filtered = next_filtered
+
+    return filtered.reset_index(drop=True)
 
 
-def train_test_split_temporal(df: pd.DataFrame, ratio: float = 0.8) -> tuple:
+def train_test_split_temporal(
+    df: pd.DataFrame, ratio: float = TRAIN_RATIO
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Với mỗi user, lấy ratio rating cũ nhất vào train, phần mới nhất vào test. Trả về (train, test)."""
-    raise NotImplementedError
+    _require_columns(df, [COL_USER, COL_TS])
+    if not 0 <= ratio <= 1:
+        raise ValueError("ratio phải nằm trong khoảng [0, 1]")
+    if df[[COL_USER, COL_TS]].isna().any().any():
+        raise ValueError("user_id và timestamp không được thiếu khi chia dữ liệu")
+
+    ordered = df.sort_values([COL_USER, COL_TS], kind="stable").reset_index(drop=True)
+    train_parts = []
+    test_parts = []
+    for _, user_rows in ordered.groupby(COL_USER, sort=False):
+        split_at = int(len(user_rows) * ratio)
+        train_parts.append(user_rows.iloc[:split_at])
+        test_parts.append(user_rows.iloc[split_at:])
+
+    empty = ordered.iloc[0:0].copy()
+    train = pd.concat(train_parts, ignore_index=True) if train_parts else empty.copy()
+    test = pd.concat(test_parts, ignore_index=True) if test_parts else empty.copy()
+    return train, test
 
 
-def leave_one_out_split(df: pd.DataFrame) -> tuple:
+def leave_one_out_split(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Mỗi user giữ lại 1 rating mới nhất làm test, phần còn lại là train."""
-    raise NotImplementedError
+    _require_columns(df, [COL_USER, COL_TS])
+    if df[[COL_USER, COL_TS]].isna().any().any():
+        raise ValueError("user_id và timestamp không được thiếu khi chia dữ liệu")
+
+    ordered = df.sort_values([COL_USER, COL_TS], kind="stable").reset_index(drop=True)
+    train_parts = []
+    test_parts = []
+    for _, user_rows in ordered.groupby(COL_USER, sort=False):
+        train_parts.append(user_rows.iloc[:-1])
+        test_parts.append(user_rows.iloc[-1:])
+
+    empty = ordered.iloc[0:0].copy()
+    train = pd.concat(train_parts, ignore_index=True) if train_parts else empty.copy()
+    test = pd.concat(test_parts, ignore_index=True) if test_parts else empty.copy()
+    return train, test
 
 
-def build_id_maps(df: pd.DataFrame) -> tuple:
+def build_id_maps(
+    df: pd.DataFrame,
+) -> tuple[dict, dict, dict, dict]:
     """Tạo ánh xạ user_id, movie_id sang chỉ số 0..n-1 (và ngược lại) để dựng ma trận."""
-    raise NotImplementedError
+    _require_columns(df, [COL_USER, COL_ITEM])
+    if df[[COL_USER, COL_ITEM]].isna().any().any():
+        raise ValueError("user_id và movie_id không được thiếu khi tạo ánh xạ")
+
+    users = pd.unique(df[COL_USER])
+    movies = pd.unique(df[COL_ITEM])
+    user_to_index = {user_id: index for index, user_id in enumerate(users)}
+    index_to_user = {index: user_id for user_id, index in user_to_index.items()}
+    movie_to_index = {movie_id: index for index, movie_id in enumerate(movies)}
+    index_to_movie = {index: movie_id for movie_id, index in movie_to_index.items()}
+    return user_to_index, index_to_user, movie_to_index, index_to_movie
 
 
-def save_processed(train: pd.DataFrame, test: pd.DataFrame, movies: pd.DataFrame) -> None:
+def save_processed(
+    train: pd.DataFrame, test: pd.DataFrame, movies: pd.DataFrame
+) -> None:
     """Lưu train/test/movies ra data/processed/*.parquet."""
-    raise NotImplementedError
+    PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+    train.to_parquet(PROCESSED_DIR / "train.parquet", index=False)
+    test.to_parquet(PROCESSED_DIR / "test.parquet", index=False)
+    movies.to_parquet(PROCESSED_DIR / "movies.parquet", index=False)
 
 
-def load_processed() -> tuple:
+def load_processed() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Đọc lại (train, test, movies) từ data/processed. Mọi thành viên dùng hàm này, không tự chia lại."""
-    raise NotImplementedError
+    paths = [
+        PROCESSED_DIR / "train.parquet",
+        PROCESSED_DIR / "test.parquet",
+        PROCESSED_DIR / "movies.parquet",
+    ]
+    missing = [path for path in paths if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(
+            "Thiếu dữ liệu đã xử lý: " + ", ".join(map(str, missing))
+        )
+    return (
+        pd.read_parquet(paths[0]),
+        pd.read_parquet(paths[1]),
+        pd.read_parquet(paths[2]),
+    )
