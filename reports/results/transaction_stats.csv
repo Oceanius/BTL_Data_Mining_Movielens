@@ -1,0 +1,5 @@
+type,num_transactions,num_unique_items,avg_length,min_length,max_length
+user_all,590,2155,56.17796610169491,2,733
+user_top_500,586,500,37.093856655290104,1,329
+genre,590,19,14.249152542372881,3,19
+session_24h,1974,2155,16.79078014184397,1,423

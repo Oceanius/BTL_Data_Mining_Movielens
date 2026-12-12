@@ -216,19 +216,75 @@ def plot_ratings_over_time(ts_df: pd.DataFrame) -> Figure:
 # ---- Frequent itemsets (C) ----
 
 
-def plot_itemset_sizes(freq):
+def plot_itemset_sizes(freq: pd.DataFrame) -> Figure:
     """Số itemset theo độ dài."""
-    raise NotImplementedError
+    fig, ax = plt.subplots(figsize=(8, 5))
+    if freq.empty or "itemsets" not in freq.columns:
+        _show_no_data(ax)
+    else:
+        counts = freq["itemsets"].map(len).value_counts().sort_index()
+        ax.bar(counts.index.astype(str), counts.values, color="steelblue")
+        for idx, val in enumerate(counts.values):
+            ax.text(idx, val, str(val), ha="center", va="bottom", fontsize=9)
+        ax.set_xlabel("Độ dài itemset (k)")
+        ax.set_ylabel("Số lượng tập phổ biến")
+        ax.set_title("Số lượng tập phổ biến theo độ dài")
+        ax.grid(axis="y", alpha=0.25)
+    fig.tight_layout()
+    return fig
 
 
-def plot_benchmark(bench_df):
+def plot_benchmark(bench_df: pd.DataFrame) -> Figure:
     """Thời gian chạy, RAM, số itemset theo min_support cho từng thuật toán."""
-    raise NotImplementedError
+    _require_columns(
+        bench_df, ["algorithm", "min_support", "time_sec", "memory_mb", "num_itemsets"]
+    )
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.8))
+    if bench_df.empty:
+        for ax in axes:
+            _show_no_data(ax)
+        fig.tight_layout()
+        return fig
+
+    ordered = bench_df.sort_values("min_support", ascending=False)
+    metrics = [
+        ("time_sec", "Thời gian chạy (giây)", "Thời gian theo min_support"),
+        ("memory_mb", "RAM đỉnh cấp phát (MB)", "RAM theo min_support"),
+        ("num_itemsets", "Số lượng itemset", "Số tập phổ biến theo min_support"),
+    ]
+
+    for ax, (col, ylabel, title) in zip(axes, metrics):
+        for algo, grp in ordered.groupby("algorithm"):
+            ax.plot(
+                grp["min_support"],
+                grp[col],
+                marker="o",
+                label=algo,
+            )
+        ax.invert_xaxis()
+        ax.set_xlabel("min_support")
+        ax.set_ylabel(ylabel)
+        ax.set_title(title)
+        ax.grid(alpha=0.25)
+        ax.legend()
+
+    fig.tight_layout()
+    return fig
 
 
-def plot_support_distribution(freq):
+def plot_support_distribution(freq: pd.DataFrame) -> Figure:
     """Phân bố support của các itemset."""
-    raise NotImplementedError
+    fig, ax = plt.subplots(figsize=(8, 5))
+    if freq.empty or "support" not in freq.columns:
+        _show_no_data(ax)
+    else:
+        ax.hist(freq["support"], bins=30, color="steelblue", edgecolor="white")
+        ax.set_xlabel("Support")
+        ax.set_ylabel("Số lượng itemset")
+        ax.set_title("Phân bố giá trị support của tập phổ biến")
+        ax.grid(axis="y", alpha=0.25)
+    fig.tight_layout()
+    return fig
 
 
 # ---- Luật (D) ----
