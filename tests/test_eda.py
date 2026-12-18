@@ -99,3 +99,23 @@ def test_empty_and_invalid_inputs() -> None:
     assert eda.long_tail_curve(empty).empty
     with pytest.raises(ValueError, match="thiếu các cột"):
         eda.sparsity(pd.DataFrame({"rating": [5.0]}))
+
+
+def test_model_comparison_plots_return_figures():
+    """Các hàm vẽ so sánh mô hình chạy được với bảng của compare_models và evaluate_by_user_group."""
+    import matplotlib
+    matplotlib.use("Agg")
+    from matplotlib.figure import Figure
+
+    from src import visualization as V
+
+    results = pd.DataFrame({
+        "model": ["A", "A", "B", "B"], "k": [5, 10, 5, 10],
+        "precision": [0.1, 0.08, 0.2, 0.15], "recall": [0.1, 0.2, 0.15, 0.3],
+        "ndcg": [0.1, 0.12, 0.2, 0.22], "hit_rate": [0.3, 0.4, 0.5, 0.6], "coverage": [0.5, 0.6, 0.2, 0.3],
+    })
+    groups = pd.DataFrame({"user_group": ["[0, 20)", "[20, 50)"] * 2, "n_users": [10, 20] * 2,
+                           "ndcg": [0.1, 0.2, 0.15, 0.25], "model": ["A", "A", "B", "B"]})
+    for fig in (V.plot_model_comparison(results), V.plot_metric_vs_k(results),
+                V.plot_cold_start(groups), V.plot_accuracy_vs_diversity(results)):
+        assert isinstance(fig, Figure)

@@ -40,11 +40,12 @@ class BaseRecommender:
 
     def get_seen(self, user_id: int) -> set:
         """Tập phim user đã xem trong train (dùng chung để loại khỏi gợi ý)."""
-        return set(self.user_seen_.get(user_id, set()))
+        # getattr: lớp con quên gọi super().__init__() thì vẫn không lỗi
+        return set(getattr(self, "user_seen_", {}).get(user_id, set()))
 
     def used_fallback(self, user_id: int) -> bool:
         """(Tùy chọn) Kiểm tra user có rơi vào fallback khi gợi ý hay không."""
-        return user_id in self.fallback_users_
+        return user_id in getattr(self, "fallback_users_", set())
 
     def recommend_from_items(self, liked_items: list, k: int = 10) -> list:
         """(Tùy chọn) Gợi ý từ danh sách phim người dùng chọn; dùng cho demo với user mới."""

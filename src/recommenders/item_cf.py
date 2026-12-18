@@ -1,6 +1,12 @@
 """Item-based Collaborative Filtering. Người phụ trách: E."""
 from __future__ import annotations
 
+import numpy as np
+import pandas as pd
+from scipy import sparse
+from sklearn.metrics.pairwise import cosine_similarity
+
+from src.config import COL_ITEM, COL_RATING, COL_USER
 from src.recommenders.base import BaseRecommender
 
 
@@ -24,26 +30,26 @@ class ItemCFRecommender(BaseRecommender):
 
     def fit(self, train_df: pd.DataFrame):
         """Dựng ma trận user-item thưa và tính ma trận tương đồng phim-phim."""
-        self.global_mean_ = float(train_df["rating"].mean())
+        self.global_mean_ = float(train_df[COL_RATING].mean())
         self.build_user_item_matrix(train_df)
         self.compute_item_similarity()
         return self
 
     def build_user_item_matrix(self, train_df: pd.DataFrame):
         """Tạo scipy.sparse CSR từ train_df."""
-        users = sorted(train_df["userId"].unique().tolist())
-        items = sorted(train_df["movieId"].unique().tolist())
+        users = sorted(train_df[COL_USER].unique().tolist())
+        items = sorted(train_df[COL_ITEM].unique().tolist())
 
         self.user_to_idx_ = {int(u): i for i, u in enumerate(users)}
         self.item_to_idx_ = {int(m): i for i, m in enumerate(items)}
         self.idx_to_item_ = {i: int(m) for m, i in self.item_to_idx_.items()}
 
-        row_idx = train_df["userId"].map(self.user_to_idx_).to_numpy()
-        col_idx = train_df["movieId"].map(self.item_to_idx_).to_numpy()
+        row_idx = train_df[COL_USER].map(self.user_to_idx_).to_numpy()
+        col_idx = train_df[COL_ITEM].map(self.item_to_idx_).to_numpy()
         values = (
             np.ones(len(train_df), dtype=np.float32)
             if self.implicit
-            else train_df["rating"].to_numpy(dtype=np.float32)
+            else train_df[COL_RATING].to_numpy(dtype=np.float32)
         )
 
         self.user_item_matrix_ = sparse.csr_matrix(

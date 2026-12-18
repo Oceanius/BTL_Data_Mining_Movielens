@@ -2,20 +2,34 @@
 import os
 from pathlib import Path
 
+# --- Bộ dữ liệu ---
+# Đổi bộ dữ liệu bằng biến môi trường MOVIELENS_DATASET (không cần sửa code):
+#   "ml-1m"           : 6.040 user, ~3.700 phim, 1 triệu rating, có users.dat (giới tính/tuổi/nghề)
+#   "ml-latest-small" : 610 user, ~9.700 phim, ~100 nghìn rating (bộ nhóm dùng ban đầu)
+SUPPORTED_DATASETS = {
+    "ml-1m": "https://files.grouplens.org/datasets/movielens/ml-1m.zip",
+    "ml-latest-small": "https://files.grouplens.org/datasets/movielens/ml-latest-small.zip",
+}
+DATASET = os.environ.get("MOVIELENS_DATASET", "ml-1m")
+if DATASET not in SUPPORTED_DATASETS:
+    raise ValueError(f"MOVIELENS_DATASET={DATASET!r} không hỗ trợ; chọn một trong {list(SUPPORTED_DATASETS)}")
+
 # --- Môi trường & Hugging Face ---
 IS_KAGGLE = Path("/kaggle/working").exists()
 HF_REPO_ID = "Ares628/Movielens_datamining"
 HF_REPO_TYPE = "dataset"
-HF_RAW_SUBDIR = "raw/ml-latest-small"
-HF_PROCESSED_SUBDIR = "processed"
+HF_RAW_SUBDIR = f"raw/{DATASET}"
+HF_PROCESSED_SUBDIR = f"processed/{DATASET}"
 
 # --- Đường dẫn ---
 ROOT_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = Path(os.environ.get("MOVIELENS_DATA_DIR", str(ROOT_DIR / "data")))
-RAW_DIR = DATA_DIR / "raw" / "ml-latest-small"
-PROCESSED_DIR = DATA_DIR / "processed"
-RESULTS_DIR = ROOT_DIR / "reports" / "results"
-FIGURES_DIR = ROOT_DIR / "reports" / "figures"
+RAW_DIR = DATA_DIR / "raw" / DATASET
+PROCESSED_DIR = DATA_DIR / "processed" / DATASET   # tách theo bộ dữ liệu để không ghi đè lẫn nhau
+# Đổi nơi lưu kết quả bằng MOVIELENS_REPORTS_DIR (vd trên Kaggle: /kaggle/working/reports)
+REPORTS_DIR = Path(os.environ.get("MOVIELENS_REPORTS_DIR", str(ROOT_DIR / "reports")))
+RESULTS_DIR = REPORTS_DIR / "results"
+FIGURES_DIR = REPORTS_DIR / "figures"
 
 # --- Chung ---
 SEED = 42
@@ -30,6 +44,7 @@ COL_TITLE, COL_GENRES = "title", "genres"
 MIN_USER_RATINGS = 20      # lọc user có ít hơn ngần này rating
 MIN_MOVIE_RATINGS = 10     # lọc phim có ít hơn ngần này rating
 TRAIN_RATIO = 0.8
+VALID_RATIO = 0.8          # trong train: 80% cũ nhất để fit khi tune, 20% mới nhất làm validation
 RELEVANT_THRESHOLD = 4.0   # rating >= ngưỡng này coi là "thích"
 
 # --- Khai phá ---
@@ -42,3 +57,14 @@ MIN_LIFT = 1.2
 
 # --- Đánh giá ---
 EVAL_USER_BINS = [0, 20, 50, 100, float("inf")]
+TUNE_METRIC = "ndcg"       # chọn tham số trên validation theo NDCG@TOP_K
+
+# Lưới tham số tune trên validation (run_eval.py). Giữ nhỏ để chạy vừa Kaggle CPU.
+TUNE_GRID = {
+    "assoc": {"min_support": [0.05, 0.1], "min_conf": [0.3, 0.5], "score_by": ["confidence", "conf_x_lift"],
+              "agg": ["max", "sum"]},
+    "item_cf": {"k_neighbors": [20, 50, 100], "sim": ["cosine", "jaccard"]},
+    "user_cf": {"k_neighbors": [20, 50, 100]},
+    "svd": {"n_factors": [20, 50, 100]},
+    "hybrid": {"weights": [[0.3, 0.7], [0.5, 0.5], [0.7, 0.3]]},
+}

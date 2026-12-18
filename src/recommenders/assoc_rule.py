@@ -77,6 +77,9 @@ class AssocRuleRecommender(BaseRecommender):
         assert agg in ("max", "sum", "mean"), "agg phải là max/sum/mean"
         assert score_by in ("confidence", "lift", "conf_x_lift")
         assert algo in ("fpgrowth", "apriori")
+        super().__init__()          # tạo user_seen_, fallback_users_ (evaluation.fallback_rate cần)
+        self.no_rule_users_: set[int] = set()   # user không nhận được gợi ý nào từ luật
+        self.rule_rec_counts_: dict[int, int] = {}
         self.min_support, self.min_conf, self.min_lift = min_support, min_conf, min_lift
         self.algo, self.agg, self.threshold, self.fallback = algo, agg, threshold, fallback
         self.score_by, self.max_len, self.top_n_items = score_by, max_len, top_n_items
@@ -109,6 +112,8 @@ class AssocRuleRecommender(BaseRecommender):
                 self._index[item].append(rid)
 
         self._n_calls = self._n_fallback = 0
+        self.fallback_users_, self.no_rule_users_ = set(), set()
+        self.rule_rec_counts_: dict[int, int] = {}   # số gợi ý đến từ luật của từng user (lần gọi gần nhất)
         if self.fallback is not None:
             self.fallback.fit(train_df)
         return self
@@ -163,8 +168,12 @@ class AssocRuleRecommender(BaseRecommender):
         seen = self.get_seen(user_id) if exclude_seen else set()
         recs = self._rank(self._score(self.get_liked_items(user_id), seen), k)
         self._n_calls += 1
+        self.rule_rec_counts_[user_id] = len(recs)
+        if not recs:
+            self.no_rule_users_.add(user_id)        # dùng tính user coverage của luật
         if len(recs) < k and self.fallback is not None:
             self._n_fallback += 1
+            self.fallback_users_.add(user_id)      # evaluation.fallback_rate đọc tập này
             have = set(recs)
             for m in self.fallback.recommend(user_id, k + len(have), exclude_seen=exclude_seen):
                 if len(recs) >= k:
@@ -191,8 +200,12 @@ class AssocRuleRecommender(BaseRecommender):
 
         Mỗi phần tử: {"antecedents": [movie_id...], "confidence", "lift", "support"}; xếp theo lift giảm dần.
         """
+        return self.explain_items(self.get_liked_items(user_id), movie_id)
+
+    def explain_items(self, liked_items, movie_id: int) -> list:
+        """Như explain() nhưng nhận trực tiếp danh sách phim đã thích (dùng cho user mới trong demo)."""
         out = []
-        for rid in self.match_rules(self.get_liked_items(user_id)):
+        for rid in self.match_rules(set(liked_items)):
             if self._cons[rid] == movie_id:
                 row = self.rules.iloc[rid]
                 out.append({"antecedents": sorted(self._ant[rid]), "confidence": float(row["confidence"]),

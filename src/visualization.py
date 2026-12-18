@@ -388,21 +388,89 @@ def plot_sensitivity(sens_df):
 # ---- Recommender (A) ----
 
 
-def plot_model_comparison(results_df):
-    """Bar chart so sánh các model theo metric."""
-    raise NotImplementedError
+def plot_model_comparison(results_df: pd.DataFrame, k: int | None = None,
+                          metrics: tuple = ("precision", "recall", "ndcg", "hit_rate")) -> Figure:
+    """Bar chart so sánh các model theo metric tại một k (mặc định k = 10 nếu có, ngược lại k nhỏ nhất).
+
+    results_df: bảng của evaluation.compare_models (cột model, k, precision, recall, ndcg, ...).
+    """
+    _require_columns(results_df, ["model", "k"])
+    fig, ax = plt.subplots(figsize=(10, 5))
+    if results_df.empty:
+        _show_no_data(ax)
+        return fig
+    if k is None:
+        k = 10 if (results_df["k"] == 10).any() else int(results_df["k"].min())
+    metrics = [m for m in metrics if m in results_df.columns]
+    sub = results_df[results_df["k"] == k].set_index("model")[metrics]
+    sub = sub.sort_values(metrics[-1] if "ndcg" not in metrics else "ndcg", ascending=False)
+    sub.plot(kind="bar", ax=ax, width=0.8, colormap="tab10")
+    ax.set(xlabel="", ylabel="giá trị", title=f"So sánh các mô hình tại K = {k}")
+    ax.tick_params(axis="x", rotation=20)
+    ax.legend(title="metric")
+    ax.grid(axis="y", alpha=0.3)
+    fig.tight_layout()
+    return fig
 
 
-def plot_metric_vs_k(results_df):
+def plot_metric_vs_k(results_df: pd.DataFrame, metric: str = "ndcg") -> Figure:
     """Đường metric theo k cho từng model."""
-    raise NotImplementedError
+    _require_columns(results_df, ["model", "k"])
+    fig, ax = plt.subplots(figsize=(7, 5))
+    if results_df.empty or metric not in results_df.columns:
+        _show_no_data(ax)
+        return fig
+    for model, grp in results_df.groupby("model"):
+        grp = grp.sort_values("k")
+        ax.plot(grp["k"], grp[metric], marker="o", label=model)
+    ax.set(xlabel="K", ylabel=f"{metric}@K", title=f"{metric}@K theo từng mô hình")
+    ax.set_xticks(sorted(results_df["k"].unique()))
+    ax.legend()
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    return fig
 
 
-def plot_cold_start(group_df):
-    """Hiệu năng theo nhóm user ít/nhiều lịch sử."""
-    raise NotImplementedError
+def plot_cold_start(group_df: pd.DataFrame, metric: str = "ndcg") -> Figure:
+    """Hiệu năng theo nhóm user ít/nhiều lịch sử.
+
+    group_df: các bảng evaluate_by_user_group gộp lại, có thêm cột model (cột user_group, n_users, metric).
+    Nếu không có cột model thì vẽ một model duy nhất.
+    """
+    _require_columns(group_df, ["user_group"])
+    fig, ax = plt.subplots(figsize=(8, 5))
+    if group_df.empty or metric not in group_df.columns:
+        _show_no_data(ax)
+        return fig
+    df = group_df if "model" in group_df.columns else group_df.assign(model="model")
+    order = list(dict.fromkeys(df["user_group"]))       # giữ thứ tự nhóm như khi tính
+    pivot = df.pivot_table(index="user_group", columns="model", values=metric, sort=False).reindex(order)
+    pivot.plot(kind="bar", ax=ax, width=0.8, colormap="tab10")
+    if "n_users" in df.columns:
+        n = df.drop_duplicates("user_group").set_index("user_group")["n_users"].reindex(order)
+        ax.set_xticklabels([f"{g}\n(n={int(c)})" for g, c in n.items()], rotation=0)
+    ax.set(xlabel="số rating trong train", ylabel=metric, title=f"{metric} theo nhóm người dùng")
+    ax.legend(title="mô hình")
+    ax.grid(axis="y", alpha=0.3)
+    fig.tight_layout()
+    return fig
 
 
-def plot_accuracy_vs_diversity(results_df):
-    """Scatter đánh đổi giữa độ chính xác và độ đa dạng/phủ."""
-    raise NotImplementedError
+def plot_accuracy_vs_diversity(results_df: pd.DataFrame, k: int | None = None,
+                               x: str = "coverage", y: str = "ndcg") -> Figure:
+    """Scatter đánh đổi giữa độ chính xác (y) và độ phủ/độ mới (x) tại một k."""
+    _require_columns(results_df, ["model", "k"])
+    fig, ax = plt.subplots(figsize=(7, 5))
+    if results_df.empty or x not in results_df.columns or y not in results_df.columns:
+        _show_no_data(ax)
+        return fig
+    if k is None:
+        k = 10 if (results_df["k"] == 10).any() else int(results_df["k"].min())
+    sub = results_df[results_df["k"] == k]
+    ax.scatter(sub[x], sub[y], s=80, c=range(len(sub)), cmap="tab10")
+    for _, row in sub.iterrows():
+        ax.annotate(row["model"], (row[x], row[y]), textcoords="offset points", xytext=(6, 4))
+    ax.set(xlabel=x, ylabel=f"{y}@{k}", title=f"Đánh đổi {y} và {x} (K = {k})")
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    return fig

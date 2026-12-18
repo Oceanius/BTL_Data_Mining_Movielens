@@ -1,6 +1,9 @@
 """Baseline: gợi ý theo độ phổ biến. Người phụ trách: E."""
 from __future__ import annotations
 
+import pandas as pd
+
+from src.config import COL_ITEM, COL_RATING, COL_USER
 from src.recommenders.base import BaseRecommender
 
 
@@ -19,8 +22,8 @@ class PopularityRecommender(BaseRecommender):
 
     def fit(self, train_df: pd.DataFrame):
         """Tính điểm phổ biến của từng phim và sắp xếp sẵn."""
-        stats = train_df.groupby("movieId")["rating"].agg(["count", "mean"])
-        global_mean = float(train_df["rating"].mean())
+        stats = train_df.groupby(COL_ITEM)[COL_RATING].agg(["count", "mean"])
+        global_mean = float(train_df[COL_RATING].mean())
         m = self.min_votes
 
         if self.strategy == "count":
@@ -39,7 +42,7 @@ class PopularityRecommender(BaseRecommender):
         self.item_scores_ = {int(mid): float(sc) for mid, sc in scores.items()}
         self.ranked_items_ = list(self.item_scores_.keys())
         self.user_seen_ = (
-            train_df.groupby("userId")["movieId"]
+            train_df.groupby(COL_USER)[COL_ITEM]
             .apply(lambda s: set(int(x) for x in s))
             .to_dict()
         )

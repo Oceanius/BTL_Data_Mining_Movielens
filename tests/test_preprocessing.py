@@ -134,3 +134,20 @@ def test_save_and_load_processed(
 def test_rejects_invalid_split_ratio(ratings: pd.DataFrame) -> None:
     with pytest.raises(ValueError, match="ratio"):
         preprocessing.train_test_split_temporal(ratings, ratio=1.1)
+
+
+def test_train_valid_split_temporal_no_overlap():
+    """Validation lấy phần mới nhất của train mỗi user, không trùng dòng với phần còn lại."""
+    from src.preprocessing import train_valid_split
+
+    df = pd.DataFrame({
+        "user_id": [1] * 5 + [2] * 5,
+        "movie_id": list(range(10)),
+        "rating": [4.0] * 10,
+        "timestamp": list(range(10)),
+    })
+    sub, valid = train_valid_split(df, ratio=0.8)
+    assert len(sub) == 8 and len(valid) == 2
+    assert set(valid["movie_id"]) == {4, 9}          # rating mới nhất của từng user
+    for u in (1, 2):
+        assert sub[sub.user_id == u].timestamp.max() < valid[valid.user_id == u].timestamp.min()

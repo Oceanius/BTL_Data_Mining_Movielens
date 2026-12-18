@@ -13,6 +13,7 @@ from .config import (
     COL_USER,
     PROCESSED_DIR,
     TRAIN_RATIO,
+    VALID_RATIO,
 )
 
 
@@ -146,6 +147,16 @@ def leave_one_out_split(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     train = pd.concat(train_parts, ignore_index=True) if train_parts else empty.copy()
     test = pd.concat(test_parts, ignore_index=True) if test_parts else empty.copy()
     return train, test
+
+
+def train_valid_split(
+    train: pd.DataFrame, ratio: float = VALID_RATIO
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Cắt validation từ train theo cùng cách chia thời gian: (train_sub, valid).
+
+    Dùng để tune tham số mà không chạm vào test. Sau khi chọn được tham số, fit lại trên toàn bộ train.
+    """
+    return train_test_split_temporal(train, ratio=ratio)
 
 
 def build_id_maps(

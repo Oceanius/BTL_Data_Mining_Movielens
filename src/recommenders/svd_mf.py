@@ -1,6 +1,11 @@
 """Matrix Factorization bằng SVD. Người phụ trách: E."""
 from __future__ import annotations
 
+import numpy as np
+import pandas as pd
+from scipy.sparse.linalg import svds
+
+from src.config import COL_ITEM, COL_RATING, COL_USER
 from src.recommenders.base import BaseRecommender
 
 
@@ -22,28 +27,28 @@ class SVDRecommender(BaseRecommender):
 
     def fit(self, train_df: pd.DataFrame):
         """Trừ trung bình (user/item), phân rã bằng scipy.sparse.linalg.svds."""
-        users = sorted(train_df["userId"].unique().tolist())
-        items = sorted(train_df["movieId"].unique().tolist())
+        users = sorted(train_df[COL_USER].unique().tolist())
+        items = sorted(train_df[COL_ITEM].unique().tolist())
 
         self.user_to_idx_ = {int(u): i for i, u in enumerate(users)}
         self.item_to_idx_ = {int(m): i for i, m in enumerate(items)}
         self.idx_to_item_ = {i: int(m) for m, i in self.item_to_idx_.items()}
         self.user_seen_ = (
-            train_df.groupby("userId")["movieId"]
+            train_df.groupby(COL_USER)[COL_ITEM]
             .apply(lambda s: set(int(x) for x in s))
             .to_dict()
         )
-        self.global_mean_ = float(train_df["rating"].mean())
+        self.global_mean_ = float(train_df[COL_RATING].mean())
 
         n_users, n_items = len(users), len(items)
         R = np.zeros((n_users, n_items), dtype=np.float64)
         mask = np.zeros((n_users, n_items), dtype=bool)
 
-        for row in train_df.itertuples(index=False):
-            u_i = self.user_to_idx_[int(row.userId)]
-            m_i = self.item_to_idx_[int(row.movieId)]
-            R[u_i, m_i] = float(row.rating)
-            mask[u_i, m_i] = True
+        # Gán vector hóa thay cho itertuples (tên cột lấy từ config)
+        u_idx = train_df[COL_USER].map(self.user_to_idx_).to_numpy()
+        m_idx = train_df[COL_ITEM].map(self.item_to_idx_).to_numpy()
+        R[u_idx, m_idx] = train_df[COL_RATING].to_numpy(dtype=np.float64)
+        mask[u_idx, m_idx] = True
 
         if self.use_bias:
             counts = mask.sum(axis=1)
@@ -108,10 +113,10 @@ class SVDRecommender(BaseRecommender):
         for k in grid:
             model = SVDRecommender(n_factors=k, use_bias=self.use_bias).fit(train_df)
             preds = [
-                model.predict(int(row.userId), int(row.movieId))
-                for row in valid_df.itertuples(index=False)
+                model.predict(int(u), int(m))
+                for u, m in zip(valid_df[COL_USER], valid_df[COL_ITEM])
             ]
-            actuals = valid_df["rating"].to_numpy(dtype=np.float64)
+            actuals = valid_df[COL_RATING].to_numpy(dtype=np.float64)
             rmse = float(np.sqrt(np.mean((actuals - np.array(preds)) ** 2)))
             results[k] = rmse
             if rmse < best_rmse:

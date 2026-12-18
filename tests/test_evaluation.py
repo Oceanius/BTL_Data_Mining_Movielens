@@ -161,3 +161,38 @@ def test_evaluate_compare_and_user_groups():
 
     groups_df = evaluate_by_user_group(pred_model, train, test, bins=[0, 2, 5], k=2)
     assert len(groups_df) == 2
+
+
+def test_multi_k_matches_single_k_and_stats():
+    """Một lần gọi multi-k cho cùng kết quả với evaluate_model từng k; Wilcoxon và Holm hoạt động."""
+    from src.evaluation import (compare_models, evaluate_model, evaluate_model_multi_k,
+                                holm_correction, paired_wilcoxon)
+    from src.recommenders.popularity import PopularityRecommender
+    from src.recommenders.random_rec import RandomRecommender
+    from src.config import COL_ITEM, COL_RATING, COL_USER
+
+    rng = np.random.default_rng(1)
+    rows = [(u, int(m), float(rng.integers(1, 6)), i)
+            for i, (u, m) in enumerate((u, m) for u in range(1, 31)
+                                       for m in rng.choice(np.arange(1, 41), 12, replace=False))]
+    df = pd.DataFrame(rows, columns=[COL_USER, COL_ITEM, COL_RATING, "timestamp"])
+    train, test = df[df["timestamp"] % 4 != 0], df[df["timestamp"] % 4 == 0]
+
+    pop = PopularityRecommender(strategy="count").fit(train)
+    multi, per_user = evaluate_model_multi_k(pop, train, test, ks=[5, 10], rating_metrics=False)
+    single = evaluate_model(pop, train, test, k=5, rating_metrics=False)
+    assert multi[0]["ndcg"] == pytest.approx(single["ndcg"])
+    assert set(per_user["k"]) == {5, 10}
+    assert multi[0]["latency_ms_p95"] >= 0
+
+    pop2 = PopularityRecommender(strategy="count")
+    pop2.name = "Pop"
+    rnd = RandomRecommender()
+    rnd.name = "Rand"
+    table, pu = compare_models([pop2, rnd], train, test, ks=[10], rating_metrics=False, return_per_user=True)
+    assert set(table["model"]) == {"Pop", "Rand"} and "fit_time_sec" in table
+    res = paired_wilcoxon(pu, "Pop", "Rand", "ndcg", 10)
+    assert 0.0 <= res["p_value"] <= 1.0
+    assert paired_wilcoxon(pu, "Pop", "Pop", "ndcg", 10)["p_value"] == 1.0
+
+    assert holm_correction([0.01, 0.04, 0.03]) == pytest.approx([0.03, 0.06, 0.06])
