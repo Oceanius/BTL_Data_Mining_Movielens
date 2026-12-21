@@ -376,6 +376,29 @@ def paired_wilcoxon(per_user: pd.DataFrame, model_a: str, model_b: str,
             "statistic": float(stat), "p_value": float(p)}
 
 
+def aggregate_runs(runs: pd.DataFrame, by: list | None = None) -> pd.DataFrame:
+    """Gộp kết quả nhiều lượt chạy (nhiều seed) thành mean ± std.
+
+    runs: bảng có cột seed và các cột trong by (mặc định ["model", "k"]).
+    Trả về: cột by, mỗi metric số giữ nguyên tên (= trung bình), thêm <metric>_std và n_seeds.
+    Thứ tự dòng giữ theo lần xuất hiện đầu tiên trong runs.
+    """
+    by = ["model", "k"] if by is None else list(by)
+    skip = set(by) | {"seed", "split"}
+    metrics = [c for c in runs.columns if c not in skip and pd.api.types.is_numeric_dtype(runs[c])]
+    grouped = runs.groupby(by, sort=False)
+    mean = grouped[metrics].mean()
+    std = grouped[metrics].std(ddof=1).add_suffix("_std")
+    n = grouped["seed"].nunique().rename("n_seeds") if "seed" in runs.columns else grouped.size().rename("n_seeds")
+    return pd.concat([mean, std, n], axis=1).reset_index()
+
+
+def average_per_user(per_user: pd.DataFrame) -> pd.DataFrame:
+    """Trung bình metric của mỗi (model, k, user) qua các seed, để kiểm định ghép cặp một lần cho cả 5 seed."""
+    metrics = [c for c in ("precision", "recall", "hit_rate", "ndcg", "map") if c in per_user.columns]
+    return per_user.groupby(["model", "k", COL_USER], sort=False)[metrics].mean().reset_index()
+
+
 def holm_correction(p_values: list) -> list:
     """Hiệu chỉnh Holm cho nhiều kiểm định; trả về p-value đã hiệu chỉnh theo đúng thứ tự đầu vào."""
     m = len(p_values)

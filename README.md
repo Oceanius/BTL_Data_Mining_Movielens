@@ -25,19 +25,28 @@ Dữ liệu đã xử lý được lưu riêng theo bộ ở `data/processed/<b�
 
 ## Quy trình chạy
 ```bash
-python scripts/run_preprocess.py   # bước 1-3: làm sạch, lọc, chia train/test theo thời gian
+python scripts/run_preprocess.py   # bước 1-3: làm sạch, lọc, lưu dữ liệu đã xử lý
 python scripts/run_eda.py          # bước 2: EDA
 python scripts/run_mining.py       # bước 4-5: transactions, Apriori/FP-Growth/Eclat, benchmark
 python scripts/run_rules.py        # bước 6: luật kết hợp
-python scripts/run_eval.py         # bước 7-8: tune trên validation, đánh giá trên test (--quick để thử nhanh)
+python scripts/run_eval.py         # bước 7-8: 5 seed + chia thời gian (--quick để thử nhanh)
 streamlit run app/streamlit_app.py # demo
 python -m pytest                   # test
 ```
 
-`run_eval.py` cắt validation từ train, tune mọi model theo NDCG@10 (lưới trong `config.TUNE_GRID`),
-fit lại trên toàn bộ train rồi đánh giá một lần trên test. Kết quả trong `reports/results/`:
-`model_comparison.csv`, `per_user_metrics.csv`, `significance_tests.csv` (Wilcoxon + Holm),
-`user_group_metrics.csv`, `explanation_examples.csv`, `tuning_results.csv`, `best_params.csv`.
+**Giao thức đánh giá** (`run_eval.py`, xem PLAN.md mục 4):
+- Chia chính: holdout ngẫu nhiên 20% rating của mỗi user, lặp với 5 seed (`config.SEEDS`), báo mean ± std.
+- Kiểm tra độ vững: thêm một lượt chia theo thời gian (20% rating mới nhất của mỗi user).
+- Tune một lần trên validation cắt từ train của seed đầu, theo NDCG@10 (lưới trong `config.TUNE_GRID`),
+  dùng chung tham số cho mọi lượt; mỗi lượt fit lại trên train và đánh giá một lần trên test.
+- Tùy chọn: `--seeds 42 43` (chỉ chạy vài seed), `--no-temporal`, `--tune-per-seed`, `--fresh`, `--rating-metrics`.
+- Kết quả từng lượt lưu ngay trong `reports/results/runs/`, chạy lại sẽ bỏ qua lượt đã xong (hữu ích khi phiên Kaggle bị ngắt).
+
+Kết quả trong `reports/results/`:
+`model_comparison.csv` (mean + cột `*_std` qua 5 seed), `model_comparison_runs.csv` (từng lượt),
+`model_comparison_temporal.csv`, `per_user_metrics.parquet`, `significance_tests.csv` (Wilcoxon trên
+NDCG trung bình qua seed của từng user + Holm), `significance_by_run.csv`, `user_group_metrics.csv`,
+`explanation_examples.csv`, `tuning_results.csv`, `best_params.csv`.
 
 ## Cấu trúc
 ```

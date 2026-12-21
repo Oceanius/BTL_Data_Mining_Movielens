@@ -119,3 +119,23 @@ def test_model_comparison_plots_return_figures():
     for fig in (V.plot_model_comparison(results), V.plot_metric_vs_k(results),
                 V.plot_cold_start(groups), V.plot_accuracy_vs_diversity(results)):
         assert isinstance(fig, Figure)
+
+
+def test_plots_with_seed_std_and_split_comparison():
+    """Bảng gộp nhiều seed (có cột *_std) vẽ được thanh sai số; vẽ được hình so sánh hai cách chia."""
+    import matplotlib
+    matplotlib.use("Agg")
+    from matplotlib.figure import Figure
+
+    from src import visualization as V
+
+    summary = pd.DataFrame({
+        "model": ["A", "A", "B", "B"], "k": [5, 10, 5, 10], "n_seeds": [5] * 4,
+        "precision": [0.1, 0.08, 0.2, 0.15], "recall": [0.1, 0.2, 0.15, 0.3],
+        "ndcg": [0.1, 0.12, 0.2, 0.22], "hit_rate": [0.3, 0.4, 0.5, 0.6],
+        "precision_std": [0.01] * 4, "recall_std": [0.01] * 4, "ndcg_std": [0.02] * 4, "hit_rate_std": [0.0] * 4,
+    })
+    temporal = summary[["model", "k", "ndcg"]].assign(ndcg=lambda d: d["ndcg"] * 0.8)
+    for fig in (V.plot_model_comparison(summary), V.plot_metric_vs_k(summary),
+                V.plot_split_comparison(summary, temporal)):
+        assert isinstance(fig, Figure)

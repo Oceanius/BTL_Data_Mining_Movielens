@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 from .config import (
@@ -12,6 +13,7 @@ from .config import (
     COL_TS,
     COL_USER,
     PROCESSED_DIR,
+    SEED,
     TRAIN_RATIO,
     VALID_RATIO,
 )
@@ -130,6 +132,43 @@ def train_test_split_temporal(
     return train, test
 
 
+def train_test_split_random(
+    df: pd.DataFrame, ratio: float = TRAIN_RATIO, seed: int = SEED
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Holdout ngẫu nhiên theo user: mỗi user giữ ngẫu nhiên ratio rating làm train, phần còn lại làm test.
+
+    Số rating train của mỗi user = int(n * ratio), giống chia theo thời gian, chỉ khác là chọn ngẫu nhiên.
+    Cùng seed thì cùng kết quả. Đây là phép chia chính (5 seed, xem config.SEEDS).
+    """
+    _require_columns(df, [COL_USER])
+    if not 0 <= ratio <= 1:
+        raise ValueError("ratio phải nằm trong khoảng [0, 1]")
+    if df[COL_USER].isna().any():
+        raise ValueError("user_id không được thiếu khi chia dữ liệu")
+
+    rng = np.random.default_rng(seed)
+    shuffled = df.iloc[rng.permutation(len(df))]
+    # Sắp lại theo user (stable) để giữ thứ tự ngẫu nhiên bên trong mỗi user
+    shuffled = shuffled.sort_values(COL_USER, kind="stable")
+    rank = shuffled.groupby(COL_USER, sort=False).cumcount().to_numpy()
+    n_train = (shuffled.groupby(COL_USER, sort=False)[COL_USER].transform("size").to_numpy() * ratio).astype(int)
+    in_train = rank < n_train
+    train = shuffled[in_train].reset_index(drop=True)
+    test = shuffled[~in_train].reset_index(drop=True)
+    return train, test
+
+
+def make_split(
+    df: pd.DataFrame, split: str = "random", seed: int = SEED, ratio: float = TRAIN_RATIO
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Chia theo tên: "random" (holdout ngẫu nhiên theo user, cần seed) hoặc "temporal" (bỏ qua seed)."""
+    if split == "random":
+        return train_test_split_random(df, ratio=ratio, seed=seed)
+    if split == "temporal":
+        return train_test_split_temporal(df, ratio=ratio)
+    raise ValueError(f"split={split!r} không hỗ trợ; chọn 'random' hoặc 'temporal'")
+
+
 def leave_one_out_split(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Mỗi user giữ lại 1 rating mới nhất làm test, phần còn lại là train."""
     _require_columns(df, [COL_USER, COL_TS])
@@ -150,13 +189,20 @@ def leave_one_out_split(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def train_valid_split(
-    train: pd.DataFrame, ratio: float = VALID_RATIO
+    train: pd.DataFrame, ratio: float = VALID_RATIO, split: str = "temporal", seed: int = SEED
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Cắt validation từ train theo cùng cách chia thời gian: (train_sub, valid).
+    """Cắt validation từ train theo cùng cách chia với test: (train_sub, valid).
 
+    split="random" dùng holdout ngẫu nhiên theo user với seed; "temporal" lấy phần mới nhất làm validation.
     Dùng để tune tham số mà không chạm vào test. Sau khi chọn được tham số, fit lại trên toàn bộ train.
     """
-    return train_test_split_temporal(train, ratio=ratio)
+    return make_split(train, split=split, seed=seed, ratio=ratio)
+
+
+def load_all_ratings() -> pd.DataFrame:
+    """Toàn bộ rating đã làm sạch và lọc (= train + test đã lưu), dùng để chia lại theo từng seed."""
+    train, test, _ = load_processed()
+    return pd.concat([train, test], ignore_index=True)
 
 
 def build_id_maps(
