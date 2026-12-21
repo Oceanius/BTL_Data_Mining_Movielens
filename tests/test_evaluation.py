@@ -8,6 +8,8 @@ import pandas as pd
 import pytest
 
 from src.evaluation import (
+    aggregate_runs,
+    average_per_user,
     average_precision_at_k,
     compare_models,
     coverage,
@@ -196,3 +198,26 @@ def test_multi_k_matches_single_k_and_stats():
     assert paired_wilcoxon(pu, "Pop", "Pop", "ndcg", 10)["p_value"] == 1.0
 
     assert holm_correction([0.01, 0.04, 0.03]) == pytest.approx([0.03, 0.06, 0.06])
+
+
+def test_aggregate_runs_mean_std_and_order():
+    runs = pd.DataFrame({
+        "model": ["B", "A", "B", "A"], "k": [10] * 4, "seed": [1, 1, 2, 2], "split": ["random"] * 4,
+        "ndcg": [0.2, 0.1, 0.4, 0.3], "precision": [0.1, 0.1, 0.1, 0.1],
+    })
+    agg = aggregate_runs(runs)
+    assert agg["model"].tolist() == ["B", "A"]                       # giữ thứ tự xuất hiện
+    b = agg.set_index("model").loc["B"]
+    assert b["ndcg"] == pytest.approx(0.3)
+    assert b["ndcg_std"] == pytest.approx(np.std([0.2, 0.4], ddof=1))
+    assert b["precision_std"] == pytest.approx(0.0)
+    assert b["n_seeds"] == 2
+    assert "seed_std" not in agg.columns
+
+
+def test_average_per_user_over_seeds():
+    pu = pd.DataFrame({"model": ["A"] * 3, "k": [10] * 3, "user_id": [1, 1, 2], "seed": [1, 2, 1],
+                       "ndcg": [0.0, 1.0, 0.5], "precision": [0.0, 0.2, 0.1]})
+    avg = average_per_user(pu).set_index("user_id")
+    assert avg.loc[1, "ndcg"] == pytest.approx(0.5)
+    assert avg.loc[2, "ndcg"] == pytest.approx(0.5)

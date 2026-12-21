@@ -402,11 +402,19 @@ def plot_model_comparison(results_df: pd.DataFrame, k: int | None = None,
     if k is None:
         k = 10 if (results_df["k"] == 10).any() else int(results_df["k"].min())
     metrics = [m for m in metrics if m in results_df.columns]
-    sub = results_df[results_df["k"] == k].set_index("model")[metrics]
-    sub = sub.sort_values(metrics[-1] if "ndcg" not in metrics else "ndcg", ascending=False)
-    sub.plot(kind="bar", ax=ax, width=0.8, colormap="tab10")
-    ax.set(xlabel="", ylabel="giá trị", title=f"So sánh các mô hình tại K = {k}")
-    ax.tick_params(axis="x", rotation=20)
+    at_k = results_df[results_df["k"] == k].set_index("model")
+    sub = at_k[metrics].sort_values(metrics[-1] if "ndcg" not in metrics else "ndcg", ascending=False)
+    # Có cột <metric>_std (kết quả gộp nhiều seed) thì vẽ thanh sai số ± std
+    std_cols = [f"{m}_std" for m in metrics]
+    yerr = None
+    if all(c in at_k.columns for c in std_cols):
+        yerr = at_k.loc[sub.index, std_cols].set_axis(metrics, axis=1).fillna(0)
+    sub.plot(kind="bar", ax=ax, width=0.8, colormap="tab10", yerr=yerr, capsize=2)
+    title = f"So sánh các mô hình tại K = {k}"
+    if yerr is not None and "n_seeds" in at_k.columns:
+        title += f" (mean ± std, {int(at_k['n_seeds'].max())} seed)"
+    ax.set(xlabel="", ylabel="giá trị", title=title)
+    plt.setp(ax.get_xticklabels(), rotation=30, ha="right", rotation_mode="anchor")
     ax.legend(title="metric")
     ax.grid(axis="y", alpha=0.3)
     fig.tight_layout()
@@ -420,9 +428,12 @@ def plot_metric_vs_k(results_df: pd.DataFrame, metric: str = "ndcg") -> Figure:
     if results_df.empty or metric not in results_df.columns:
         _show_no_data(ax)
         return fig
-    for model, grp in results_df.groupby("model"):
+    for model, grp in results_df.groupby("model", sort=False):
         grp = grp.sort_values("k")
-        ax.plot(grp["k"], grp[metric], marker="o", label=model)
+        line, = ax.plot(grp["k"], grp[metric], marker="o", label=model)
+        if f"{metric}_std" in grp.columns:          # dải ± std qua các seed
+            std = grp[f"{metric}_std"].fillna(0)
+            ax.fill_between(grp["k"], grp[metric] - std, grp[metric] + std, color=line.get_color(), alpha=0.15)
     ax.set(xlabel="K", ylabel=f"{metric}@K", title=f"{metric}@K theo từng mô hình")
     ax.set_xticks(sorted(results_df["k"].unique()))
     ax.legend()
@@ -472,5 +483,36 @@ def plot_accuracy_vs_diversity(results_df: pd.DataFrame, k: int | None = None,
         ax.annotate(row["model"], (row[x], row[y]), textcoords="offset points", xytext=(6, 4))
     ax.set(xlabel=x, ylabel=f"{y}@{k}", title=f"Đánh đổi {y} và {x} (K = {k})")
     ax.grid(alpha=0.3)
+    fig.tight_layout()
+    return fig
+
+
+def plot_split_comparison(random_summary: pd.DataFrame, temporal: pd.DataFrame, metric: str = "ndcg",
+                          k: int | None = None) -> Figure:
+    """So sánh metric@k của từng model giữa chia ngẫu nhiên (mean ± std qua seed) và chia theo thời gian.
+
+    Nếu thứ hạng các model giống nhau ở hai cách chia thì kết luận vững hơn.
+    """
+    _require_columns(random_summary, ["model", "k"])
+    _require_columns(temporal, ["model", "k"])
+    fig, ax = plt.subplots(figsize=(10, 5))
+    if random_summary.empty or temporal.empty or metric not in random_summary.columns:
+        _show_no_data(ax)
+        return fig
+    if k is None:
+        k = 10 if (random_summary["k"] == 10).any() else int(random_summary["k"].min())
+    rnd = random_summary[random_summary["k"] == k].set_index("model")
+    tmp = temporal[temporal["k"] == k].set_index("model")
+    order = rnd[metric].sort_values(ascending=False).index
+    df = pd.DataFrame({"ngẫu nhiên (mean ± std)": rnd[metric].reindex(order),
+                       "theo thời gian": tmp[metric].reindex(order)})
+    yerr = None
+    if f"{metric}_std" in rnd.columns:
+        yerr = pd.DataFrame({"ngẫu nhiên (mean ± std)": rnd[f"{metric}_std"].reindex(order).fillna(0),
+                             "theo thời gian": 0.0}, index=order)
+    df.plot(kind="bar", ax=ax, width=0.8, color=["steelblue", "darkorange"], yerr=yerr, capsize=2)
+    ax.set(xlabel="", ylabel=f"{metric}@{k}", title=f"{metric}@{k}: chia ngẫu nhiên và chia theo thời gian")
+    plt.setp(ax.get_xticklabels(), rotation=30, ha="right", rotation_mode="anchor")
+    ax.grid(axis="y", alpha=0.3)
     fig.tight_layout()
     return fig

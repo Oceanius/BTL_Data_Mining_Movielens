@@ -44,7 +44,14 @@ COL_TITLE, COL_GENRES = "title", "genres"
 MIN_USER_RATINGS = 20      # lọc user có ít hơn ngần này rating
 MIN_MOVIE_RATINGS = 10     # lọc phim có ít hơn ngần này rating
 TRAIN_RATIO = 0.8
-VALID_RATIO = 0.8          # trong train: 80% cũ nhất để fit khi tune, 20% mới nhất làm validation
+VALID_RATIO = 0.8          # trong train: 80% để fit khi tune, 20% làm validation (chia cùng kiểu với test)
+
+# --- Giao thức đánh giá (PLAN.md mục 4) ---
+# Chia chính: holdout ngẫu nhiên 20% rating của mỗi user, lặp lại với 5 seed, báo mean ± std.
+# Kiểm tra độ vững: thêm một lượt chia theo thời gian (20% rating mới nhất của mỗi user làm test).
+SEEDS = [42, 43, 44, 45, 46]
+MAIN_SPLIT = "random"
+ROBUSTNESS_SPLIT = "temporal"
 RELEVANT_THRESHOLD = 4.0   # rating >= ngưỡng này coi là "thích"
 
 # --- Khai phá ---

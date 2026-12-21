@@ -1,21 +1,32 @@
-"""Chạy bước 7-8: tune trên validation, huấn luyện mọi model và đánh giá trên test.
+"""Chạy bước 7-8: tune trên validation, huấn luyện mọi model và đánh giá trên test, theo giao thức nhiều seed.
 
 Chạy:
-    python scripts/run_eval.py                    # đầy đủ
+    python scripts/run_eval.py                    # đầy đủ: 5 seed chia ngẫu nhiên + 1 lượt chia thời gian
     python scripts/run_eval.py --quick            # chỉ thử giá trị đầu của mỗi lưới, để kiểm tra nhanh
+    python scripts/run_eval.py --seeds 42 43      # chỉ chạy một số seed (vd khi chia việc giữa các phiên Kaggle)
+    python scripts/run_eval.py --no-temporal      # bỏ lượt chia thời gian
+    python scripts/run_eval.py --tune-per-seed    # tune lại cho từng lượt chạy (chặt hơn, chậm gấp đôi)
+    python scripts/run_eval.py --fresh            # bỏ qua kết quả từng lượt đã lưu, chạy lại từ đầu
     python scripts/run_eval.py --rating-metrics   # tính thêm RMSE/MAE cho model dự đoán rating (chậm)
 
-Quy trình (không chạm test cho tới bước cuối):
-    1. Cắt validation từ train (train_valid_split, cùng cách chia thời gian).
-    2. Tune từng model trên (train_sub, valid) theo NDCG@TOP_K, lưới trong config.TUNE_GRID.
-    3. Fit lại các model với tham số tốt nhất trên toàn bộ train, đánh giá MỘT lần trên test.
-    4. Lưu bảng so sánh, metric theo từng user, kiểm định Wilcoxon + Holm, kết quả theo nhóm user,
-       ví dụ gợi ý kèm giải thích, và hình vào reports/.
+Giao thức (PLAN.md mục 4, không chạm test cho tới bước cuối):
+    1. Lấy toàn bộ rating đã làm sạch (train + test do run_preprocess lưu).
+    2. Chia chính: với mỗi seed trong config.SEEDS, holdout ngẫu nhiên 20% rating của mỗi user làm test.
+       Kiểm tra độ vững: thêm một lượt chia theo thời gian (20% rating mới nhất của mỗi user).
+    3. Tune MỘT lần trên validation cắt (ngẫu nhiên) từ train của seed config.SEEDS[0], theo NDCG@TOP_K,
+       rồi dùng chung tham số tốt nhất cho mọi lượt. --tune-per-seed: tune riêng cho từng lượt.
+    4. Mỗi lượt: fit lại trên toàn bộ train của lượt đó, đánh giá MỘT lần trên test.
+    5. Gộp mean ± std qua các seed, kiểm định Wilcoxon (trên metric trung bình qua seed của từng user) + Holm,
+       lưu bảng và hình vào reports/.
+
+Kết quả từng lượt được lưu ngay vào reports/results/runs/<bộ dữ liệu>/, nên phiên Kaggle bị ngắt
+thì chạy lại lệnh cũ sẽ bỏ qua các lượt đã xong.
 """
 from __future__ import annotations
 
 import argparse
 import itertools
+import json
 import sys
 import time
 from pathlib import Path
@@ -27,13 +38,15 @@ import pandas as pd
 
 from src import config, utils, visualization as V
 from src.evaluation import (
+    aggregate_runs,
+    average_per_user,
     compare_models,
     evaluate_by_user_group,
     evaluate_model_multi_k,
     holm_correction,
     paired_wilcoxon,
 )
-from src.preprocessing import load_processed, train_valid_split
+from src.preprocessing import load_all_ratings, load_processed, make_split, train_valid_split
 from src.recommenders.assoc_rule import AssocRuleRecommender
 from src.recommenders.hybrid import HybridRecommender
 from src.recommenders.item_cf import ItemCFRecommender
@@ -137,7 +150,7 @@ def tune_all(train_sub: pd.DataFrame, valid: pd.DataFrame, users: list, quick: b
 # -----------------------------------------------------------------------------
 # Đánh giá cuối trên test
 # -----------------------------------------------------------------------------
-def build_models(best: dict | None = None) -> list:
+def build_models(best: dict | None = None, seed: int = config.SEED) -> list:
     """Khởi tạo danh sách model (Random, Popularity, AssocRule có/không fallback, ItemCF, UserCF, SVD, Hybrid).
 
     best: tham số đã tune; None thì dùng giá trị đầu của mỗi lưới trong config.
@@ -146,7 +159,7 @@ def build_models(best: dict | None = None) -> list:
         best = {name: _grid(space, quick=True)[0] for name, space in config.TUNE_GRID.items()}
         best["hybrid_blend"] = {"weights": config.TUNE_GRID["hybrid"]["weights"][0]}
     return [
-        _named(RandomRecommender(), "Random"),
+        _named(RandomRecommender(seed=seed), "Random"),
         _named(PopularityRecommender(strategy="count"), "Popularity"),
         _named(make_assoc(best["assoc"]), "AssocRule"),
         _named(make_assoc(best["assoc"], with_fallback=False), "AssocRule (không fallback)"),
@@ -189,49 +202,181 @@ def explanation_examples(model: AssocRuleRecommender, movies: pd.DataFrame, user
     return pd.DataFrame(rows)
 
 
-def main(quick: bool = False, rating_metrics: bool = False) -> None:
-    """Tune trên validation, fit lại trên train, compare_models trên test, lưu kết quả và hình."""
-    utils.set_seed()
-    train, test, movies = load_processed()
-    logger.info("Bộ dữ liệu %s: train %d dòng, test %d dòng", config.DATASET, len(train), len(test))
+def run_tag(split: str, seed: int) -> str:
+    return f"{split}_s{seed}" if split == "random" else split
 
-    # (1) validation + mẫu user cố định để tune
-    train_sub, valid = train_valid_split(train)
+
+def tune_on(train: pd.DataFrame, split: str, seed: int, quick: bool) -> tuple[dict, pd.DataFrame]:
+    """Cắt validation từ train (cùng kiểu chia với test), lấy mẫu user cố định rồi tune mọi model."""
+    train_sub, valid = train_valid_split(train, split=split, seed=seed)
     valid_users = sorted(valid.loc[valid[config.COL_RATING] >= config.RELEVANT_THRESHOLD, config.COL_USER].unique())
-    rng = np.random.default_rng(config.SEED)
+    rng = np.random.default_rng(seed)
     tune_users = sorted(rng.choice(valid_users, size=min(TUNE_MAX_USERS, len(valid_users)), replace=False).tolist())
-
-    # (2) tune
     best, tuning = tune_all(train_sub, valid, tune_users, quick)
-    utils.save_result(tuning, "tuning_results")
-    utils.save_result(pd.DataFrame([{"model": k, "best_params": str(v)} for k, v in best.items()]), "best_params")
+    return best, tuning.assign(tune_run=run_tag(split, seed))
 
-    # (3) đánh giá cuối trên test
-    models = build_models(best)
+
+def evaluate_run(best: dict, train: pd.DataFrame, test: pd.DataFrame, seed: int,
+                 rating_metrics: bool) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list]:
+    """Fit mọi model trên train của một lượt và đánh giá một lần trên test. Trả về (results, per_user, groups, models)."""
+    models = build_models(best, seed=seed)
     results, per_user = compare_models(models, train, test, ks=config.TOP_K_LIST,
                                        rating_metrics=rating_metrics, return_per_user=True)
-    utils.save_result(results, "model_comparison")
-    utils.save_result(per_user, "per_user_metrics")
-    sig = significance(per_user)
-    utils.save_result(sig, "significance_tests")
-
     groups = pd.concat([evaluate_by_user_group(m, train, test).assign(model=m.name) for m in models],
                        ignore_index=True)
-    utils.save_result(groups, "user_group_metrics")
+    return results, per_user, groups, models
 
-    assoc = next(m for m in models if m.name == "AssocRule")
-    sample_users = sorted(test[config.COL_USER].unique())[:5]
-    utils.save_result(explanation_examples(assoc, movies, sample_users), "explanation_examples")
 
-    # (4) hình
-    utils.save_fig(V.plot_model_comparison(results), "fig_eval_model_comparison")
-    utils.save_fig(V.plot_metric_vs_k(results, "ndcg"), "fig_eval_ndcg_vs_k")
-    utils.save_fig(V.plot_cold_start(groups, "ndcg"), "fig_eval_user_groups")
-    utils.save_fig(V.plot_accuracy_vs_diversity(results, x="coverage", y="ndcg"), "fig_eval_ndcg_vs_coverage")
+def _run_dir(quick: bool, rating_metrics: bool) -> Path:
+    name = config.DATASET + ("_quick" if quick else "") + ("_rating" if rating_metrics else "")
+    return utils.ensure_dir(config.RESULTS_DIR / "runs" / name)
 
-    view = results[results["k"] == config.TOP_K][["model", "precision", "recall", "ndcg", "coverage",
-                                                   "fallback_rate", "rule_user_coverage", "latency_ms_p95"]]
-    logger.info("Kết quả tại K=%d:\n%s", config.TOP_K, view.to_string(index=False))
+
+def _load_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _save_json(obj, path: Path) -> None:
+    path.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def significance_pooled(per_user_main: pd.DataFrame, by_run: pd.DataFrame, reference: str = "AssocRule",
+                        alpha: float = 0.05) -> pd.DataFrame:
+    """Kiểm định chính: Wilcoxon trên NDCG@TOP_K trung bình qua các seed của từng user, hiệu chỉnh Holm.
+
+    Thêm cột n_runs_significant: số seed mà kiểm định riêng của seed đó (đã Holm) có p < alpha
+    và cùng chiều với hiệu trung bình gộp.
+    """
+    sig = significance(average_per_user(per_user_main), reference)
+    if sig.empty or by_run.empty:
+        return sig
+    counts = []
+    for _, row in sig.iterrows():
+        runs = by_run[by_run["model_b"] == row["model_b"]]
+        same_sign = np.sign(runs["mean_diff"]) == np.sign(row["mean_diff"])
+        counts.append(int(((runs["p_holm"] < alpha) & same_sign).sum()))
+    return sig.assign(n_runs_significant=counts, n_runs=by_run["run"].nunique())
+
+
+def main(quick: bool = False, rating_metrics: bool = False, seeds: list | None = None,
+         temporal: bool = True, tune_per_seed: bool = False, fresh: bool = False) -> None:
+    """Chạy giao thức nhiều seed, lưu kết quả từng lượt, gộp mean ± std, kiểm định và vẽ hình."""
+    seeds = list(config.SEEDS if seeds is None else seeds)
+    ratings = load_all_ratings()
+    _, _, movies = load_processed()
+    logger.info("Bộ dữ liệu %s: %d rating, %d user. Seed: %s, thêm chia thời gian: %s",
+                config.DATASET, len(ratings), ratings[config.COL_USER].nunique(), seeds, temporal)
+
+    runs = [(config.MAIN_SPLIT, s) for s in seeds]
+    if temporal:
+        runs.append((config.ROBUSTNESS_SPLIT, config.SEEDS[0]))    # chia thời gian không phụ thuộc seed
+    run_dir = _run_dir(quick, rating_metrics)
+
+    tuning_all, best_rows = [], []
+    shared_best = None
+    res_all, pu_all, grp_all, sig_runs = [], [], [], []
+    # Ví dụ giải thích lấy từ lượt chia chính với seed đầu của config (cố định dù chạy --seeds nào)
+    explain_path = run_dir / f"{run_tag(config.MAIN_SPLIT, config.SEEDS[0])}_explanations.csv"
+
+    for split, seed in runs:
+        tag = run_tag(split, seed)
+        paths = {k: run_dir / f"{tag}_{k}" for k in ("comparison.csv", "per_user.parquet", "groups.csv",
+                                                       "significance.csv", "best_params.json")}
+        if not fresh and all(p.is_file() for p in paths.values()):
+            logger.info("[%s] dùng lại kết quả đã lưu trong %s", tag, run_dir)
+            results, groups = pd.read_csv(paths["comparison.csv"]), pd.read_csv(paths["groups.csv"])
+            per_user, sig = pd.read_parquet(paths["per_user.parquet"]), pd.read_csv(paths["significance.csv"])
+            best = _load_json(paths["best_params.json"])
+        else:
+            utils.set_seed(seed)
+            train, test = make_split(ratings, split=split, seed=seed)
+            logger.info("[%s] train %d dòng, test %d dòng", tag, len(train), len(test))
+
+            # Tune: một lần trên seed đầu của phép chia chính (mặc định) hoặc riêng cho từng lượt
+            if tune_per_seed or shared_best is None:
+                tune_split = split if tune_per_seed else config.MAIN_SPLIT
+                tune_seed = seed if tune_per_seed else config.SEEDS[0]   # cố định để các phiên chạy khớp nhau
+                best_file = run_dir / f"tune_{run_tag(tune_split, tune_seed)}.json"
+                if not fresh and best_file.is_file():
+                    best = _load_json(best_file)
+                    logger.info("[%s] dùng lại tham số đã tune: %s", tag, best_file.name)
+                else:
+                    tune_train = train if (tune_split, tune_seed) == (split, seed) else \
+                        make_split(ratings, split=tune_split, seed=tune_seed)[0]
+                    best, tuning = tune_on(tune_train, tune_split, tune_seed, quick)
+                    _save_json(best, best_file)
+                    tuning.to_csv(run_dir / f"tune_{run_tag(tune_split, tune_seed)}.csv", index=False)
+                if not tune_per_seed:
+                    shared_best = best
+            else:
+                best = shared_best
+
+            results, per_user, groups, models = evaluate_run(best, train, test, seed, rating_metrics)
+            sig = significance(per_user)
+            results.to_csv(paths["comparison.csv"], index=False)
+            per_user.to_parquet(paths["per_user.parquet"], index=False)
+            groups.to_csv(paths["groups.csv"], index=False)
+            sig.to_csv(paths["significance.csv"], index=False)
+            _save_json(best, paths["best_params.json"])
+
+            if run_tag(split, seed) == explain_path.name.removesuffix("_explanations.csv"):
+                assoc = next(m for m in models if m.name == "AssocRule")
+                sample_users = sorted(test[config.COL_USER].unique())[:5]
+                explanation_examples(assoc, movies, sample_users).to_csv(explain_path, index=False)
+
+        if shared_best is None and not tune_per_seed:
+            shared_best = best
+        meta = {"split": split, "seed": seed}
+        res_all.append(results.assign(**meta))
+        pu_all.append(per_user.assign(**meta))
+        grp_all.append(groups.assign(**meta))
+        sig_runs.append(sig.assign(run=tag, **meta))
+        best_rows.extend({"run": tag, "model": k, "best_params": str(v)} for k, v in best.items())
+
+    # ---- Gộp và lưu ----
+    for f in sorted(run_dir.glob("tune_*.csv")):
+        tuning_all.append(pd.read_csv(f))
+    if tuning_all:
+        utils.save_result(pd.concat(tuning_all, ignore_index=True), "tuning_results")
+    utils.save_result(pd.DataFrame(best_rows), "best_params")
+
+    runs_df = pd.concat(res_all, ignore_index=True)
+    per_user_df = pd.concat(pu_all, ignore_index=True)
+    groups_df = pd.concat(grp_all, ignore_index=True)
+    sig_runs_df = pd.concat(sig_runs, ignore_index=True)
+    is_main = runs_df["split"] == config.MAIN_SPLIT
+
+    summary = aggregate_runs(runs_df[is_main])
+    utils.save_result(runs_df, "model_comparison_runs")
+    utils.save_result(summary, "model_comparison")                 # mean (tên cột gốc) + <metric>_std
+    utils.save_result(runs_df[~is_main], "model_comparison_temporal")
+    utils.ensure_dir(config.RESULTS_DIR)
+    per_user_df.to_parquet(config.RESULTS_DIR / "per_user_metrics.parquet", index=False)
+
+    sig_main = sig_runs_df[sig_runs_df["split"] == config.MAIN_SPLIT]
+    utils.save_result(significance_pooled(per_user_df[per_user_df["split"] == config.MAIN_SPLIT], sig_main),
+                      "significance_tests")
+    utils.save_result(sig_runs_df, "significance_by_run")
+
+    groups_main = groups_df[groups_df["split"] == config.MAIN_SPLIT]
+    utils.save_result(aggregate_runs(groups_main, by=["user_group", "model"]), "user_group_metrics")
+    utils.save_result(groups_df, "user_group_metrics_runs")
+    if explain_path.is_file():
+        utils.save_result(pd.read_csv(explain_path), "explanation_examples")
+
+    # ---- Hình (phép chia chính: mean, thanh sai số = std qua seed) ----
+    utils.save_fig(V.plot_model_comparison(summary), "fig_eval_model_comparison")
+    utils.save_fig(V.plot_metric_vs_k(summary, "ndcg"), "fig_eval_ndcg_vs_k")
+    utils.save_fig(V.plot_cold_start(aggregate_runs(groups_main, by=["user_group", "model"]), "ndcg"),
+                   "fig_eval_user_groups")
+    utils.save_fig(V.plot_accuracy_vs_diversity(summary, x="coverage", y="ndcg"), "fig_eval_ndcg_vs_coverage")
+    if (~is_main).any():
+        utils.save_fig(V.plot_split_comparison(summary, runs_df[~is_main], "ndcg"), "fig_eval_random_vs_temporal")
+
+    cols = ["model", "precision", "recall", "ndcg", "ndcg_std", "coverage", "fallback_rate",
+            "rule_user_coverage", "latency_ms_p95", "n_seeds"]
+    view = summary[summary["k"] == config.TOP_K][[c for c in cols if c in summary.columns]]
+    logger.info("Kết quả tại K=%d (mean qua %d seed):\n%s", config.TOP_K, len(seeds), view.to_string(index=False))
     logger.info("Đã lưu kết quả vào %s và %s", config.RESULTS_DIR, config.FIGURES_DIR)
 
 
@@ -239,5 +384,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Tune, huấn luyện và đánh giá các recommender.")
     parser.add_argument("--quick", action="store_true", help="chỉ thử giá trị đầu của mỗi lưới tham số")
     parser.add_argument("--rating-metrics", action="store_true", help="tính thêm RMSE/MAE (chậm trên ml-1m)")
+    parser.add_argument("--seeds", type=int, nargs="+", help=f"các seed chia ngẫu nhiên (mặc định {config.SEEDS})")
+    parser.add_argument("--no-temporal", action="store_true", help="bỏ lượt chia theo thời gian")
+    parser.add_argument("--tune-per-seed", action="store_true", help="tune riêng cho từng lượt chạy")
+    parser.add_argument("--fresh", action="store_true", help="không dùng lại kết quả từng lượt đã lưu")
     args = parser.parse_args()
-    main(quick=args.quick, rating_metrics=args.rating_metrics)
+    main(quick=args.quick, rating_metrics=args.rating_metrics, seeds=args.seeds, temporal=not args.no_temporal,
+         tune_per_seed=args.tune_per_seed, fresh=args.fresh)

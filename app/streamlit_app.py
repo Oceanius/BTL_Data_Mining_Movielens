@@ -230,6 +230,9 @@ def page_model_comparison():
     metric_cols = [c for c in ["precision", "recall", "hit_rate", "ndcg", "map", "coverage", "novelty",
                                "fallback_rate", "rule_user_coverage", "latency_ms_p95"] if c in sub.columns]
     st.dataframe(sub[metric_cols].round(4), width="stretch")
+    if "n_seeds" in sub.columns:
+        st.caption(f"Giá trị trung bình qua {int(sub['n_seeds'].max())} seed (chia ngẫu nhiên 80/20 theo user). "
+                   "Độ lệch chuẩn nằm trong các cột *_std của model_comparison.csv.")
     selected_metric = st.selectbox("Chọn chỉ số để vẽ biểu đồ so sánh:", metric_cols,
                                    index=metric_cols.index("ndcg") if "ndcg" in metric_cols else 0)
     st.bar_chart(sub[selected_metric])
