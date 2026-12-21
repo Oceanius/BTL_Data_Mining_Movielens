@@ -23,6 +23,26 @@ Trên Windows PowerShell: `$env:MOVIELENS_DATASET = "ml-latest-small"`.
 Dữ liệu đã xử lý được lưu riêng theo bộ ở `data/processed/<bộ>/`.
 Đổi nơi lưu kết quả bằng `MOVIELENS_REPORTS_DIR` (vd trên Kaggle: `/kaggle/working/reports`).
 
+## Chạy notebook trên Kaggle
+Mỗi notebook trong `notebooks/` chạy độc lập: import từng file vào Kaggle (File → Import Notebook),
+bật **Settings → Internet = On**, rồi **Run All**.
+
+Cell đầu của mỗi notebook clone repo (nhánh `main`) vào `/kaggle/working/BTL_Data_Mining_Movielens`, rồi gọi
+`prepare()` trong `src/notebook_setup.py` để:
+- cài `mlxtend` nếu thiếu (`--no-deps`, giữ nguyên numpy/scipy của Kaggle);
+- lấy dữ liệu thô: từ Kaggle Dataset nếu có gắn MovieLens vào notebook, nếu không thì tải từ GroupLens;
+- chạy các bước notebook cần mà chưa có kết quả:
+
+| Notebook | Bước chạy trước |
+|---|---|
+| 01_eda | không có, chỉ cần dữ liệu thô |
+| 02_frequent_itemsets | `run_preprocess`, `run_mining` |
+| 03_association_rules | `run_preprocess` |
+| 04_recommender_eval | `run_preprocess`, rồi `run_eval` nếu chưa có kết quả (`RUN_EVAL = "auto"`) |
+
+Kết quả nằm ở `/kaggle/working/reports`, tải về từ tab Output. Đổi bộ dữ liệu bằng biến `DATASET` trong cell đầu.
+Code phải được merge vào nhánh `main` trên GitHub thì Kaggle mới clone được bản mới (hoặc sửa biến `BRANCH`).
+
 ## Quy trình chạy
 ```bash
 python scripts/run_preprocess.py   # bước 1-3: làm sạch, lọc, lưu dữ liệu đã xử lý
