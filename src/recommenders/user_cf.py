@@ -6,19 +6,28 @@ import pandas as pd
 from scipy import sparse
 from sklearn.metrics.pairwise import cosine_similarity
 
-from src.config import COL_ITEM, COL_RATING, COL_USER
-from src.recommenders.base import BaseRecommender
+from src.config import COL_ITEM, COL_RATING, COL_USER, RELEVANT_THRESHOLD
+from src.recommenders.base import BaseRecommender, rank_top_k
 
 
 class UserCFRecommender(BaseRecommender):
     """Gợi ý dựa trên những user có sở thích giống nhau."""
 
-    def __init__(self, k_neighbors: int = 50, sim: str = "cosine"):
-        """Khởi tạo tham số."""
+    def __init__(self, k_neighbors: int = 50, sim: str = "cosine", implicit: bool = True,
+                 threshold: float = RELEVANT_THRESHOLD):
+        """implicit=True: ma trận nhị phân thích/không (rating >= threshold), cùng đầu vào với model luật.
+
+        implicit=False: dùng giá trị rating; cần cho "pearson" và predict().
+        """
+        super().__init__()
         if sim not in {"cosine", "pearson"}:
             raise ValueError(f"sim không hợp lệ: {sim}")
+        if sim == "pearson" and implicit:
+            raise ValueError("sim='pearson' cần implicit=False (dữ liệu nhị phân chỉ có một giá trị khác 0)")
         self.k_neighbors = k_neighbors
         self.sim = sim
+        self.implicit = implicit
+        self.threshold = threshold
 
         self.user_to_idx_: dict[int, int] = {}
         self.item_to_idx_: dict[int, int] = {}
@@ -38,9 +47,13 @@ class UserCFRecommender(BaseRecommender):
         self.idx_to_item_ = {i: int(m) for m, i in self.item_to_idx_.items()}
         self.global_mean_ = float(train_df[COL_RATING].mean())
 
+        self._build_user_seen(train_df)
+        if self.implicit:
+            train_df = train_df[train_df[COL_RATING] >= self.threshold]
         row_idx = train_df[COL_USER].map(self.user_to_idx_).to_numpy()
         col_idx = train_df[COL_ITEM].map(self.item_to_idx_).to_numpy()
-        vals = train_df[COL_RATING].to_numpy(dtype=np.float32)
+        vals = (np.ones(len(train_df), dtype=np.float32) if self.implicit
+                else train_df[COL_RATING].to_numpy(dtype=np.float32))
 
         self.user_item_matrix_ = sparse.csr_matrix(
             (vals, (row_idx, col_idx)), shape=(len(users), len(items))
@@ -63,34 +76,31 @@ class UserCFRecommender(BaseRecommender):
         self.user_sim_matrix_ = sim_mat
         return self
 
-    def score_items(self, user_id: int) -> dict:
-        """Điểm phim = tổng có trọng số rating của các user láng giềng."""
-        if user_id not in self.user_to_idx_:
-            return {}
-        u_idx = self.user_to_idx_[user_id]
+    def _scores(self, u_idx: int) -> np.ndarray:
         sims = self.user_sim_matrix_[u_idx]
         k = min(self.k_neighbors, max(1, len(sims) - 1))
         top_u = np.argpartition(sims, -k)[-k:]
         top_sims = np.maximum(sims[top_u], 0.0)
+        return np.asarray(self.user_item_matrix_[top_u].T @ top_sims).ravel()
 
-        neighbor_ratings = self.user_item_matrix_[top_u].toarray()
-        scores = top_sims @ neighbor_ratings
-        return {self.idx_to_item_[i]: float(scores[i]) for i in range(len(scores))}
+    def score_items(self, user_id: int) -> dict:
+        """Điểm phim = tổng độ tương đồng của các user láng giềng thích phim đó."""
+        if user_id not in self.user_to_idx_:
+            return {}
+        return {self.idx_to_item_[i]: float(s) for i, s in enumerate(self._scores(self.user_to_idx_[user_id]))}
 
     def recommend(self, user_id: int, k: int = 10, exclude_seen: bool = True) -> list:
         """Top-k, loại phim đã xem."""
-        scores = self.score_items(user_id)
-        if not scores:
+        if user_id not in self.user_to_idx_:
             return []
-        if exclude_seen and user_id in self.user_to_idx_:
-            u_idx = self.user_to_idx_[user_id]
-            for idx in self.user_item_matrix_[u_idx].indices:
-                scores.pop(self.idx_to_item_[int(idx)], None)
-        ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-        return [mid for mid, _ in ranked[:k]]
+        seen = [self.item_to_idx_[m] for m in self.user_seen_[user_id]] if exclude_seen else None
+        top = rank_top_k(self._scores(self.user_to_idx_[user_id]), k, seen)
+        return [self.idx_to_item_[int(i)] for i in top]
 
     def predict(self, user_id: int, movie_id: int) -> float:
-        """Dự đoán rating (có chuẩn hóa theo mean của user)."""
+        """Dự đoán rating (có chuẩn hóa theo mean của user). Chỉ có nghĩa khi implicit=False."""
+        if self.implicit:
+            raise NotImplementedError("predict() cần implicit=False")
         if user_id not in self.user_to_idx_ or movie_id not in self.item_to_idx_:
             return self.global_mean_
 

@@ -1,9 +1,19 @@
 """Interface chung cho mọi model khuyến nghị. Người phụ trách: A. KHÔNG đổi chữ ký hàm khi chưa thống nhất với cả nhóm."""
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 from src.config import COL_ITEM, COL_USER
+
+
+def rank_top_k(scores: np.ndarray, k: int, exclude=None) -> np.ndarray:
+    """Chỉ số của k điểm cao nhất (giảm dần), bỏ các chỉ số trong exclude. Hòa điểm thì chỉ số nhỏ đứng trước."""
+    s = np.array(scores, dtype=np.float64)
+    if exclude is not None and len(exclude):
+        s[np.asarray(exclude, dtype=int)] = -np.inf
+    order = np.argsort(-s, kind="stable")[:k]
+    return order[np.isfinite(s[order])]
 
 
 class BaseRecommender:
@@ -33,6 +43,11 @@ class BaseRecommender:
     def score_items(self, user_id: int) -> dict:
         """(Tùy chọn) Trả về {movie_id: điểm} cho mọi phim; Hybrid dùng để trộn điểm."""
         raise NotImplementedError
+
+    def score_candidates(self, user_id: int, items: list) -> dict:
+        """Điểm chỉ cho các phim trong items. Lớp con nên cài lại để không phải chấm điểm toàn bộ catalog."""
+        scores = self.score_items(user_id)
+        return {m: scores.get(m, 0.0) for m in items}
 
     def predict(self, user_id: int, movie_id: int) -> float:
         """(Tùy chọn) Dự đoán rating; chỉ model dự đoán rating (SVD, CF) cài."""

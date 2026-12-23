@@ -3,19 +3,25 @@ from __future__ import annotations
 
 import pandas as pd
 
-from src.config import COL_ITEM, COL_RATING, COL_USER
+from src.config import COL_ITEM, COL_RATING, COL_USER, RELEVANT_THRESHOLD
 from src.recommenders.base import BaseRecommender
 
 
 class PopularityRecommender(BaseRecommender):
     """Gợi ý top phim phổ biến cho mọi user; cũng là fallback cho model khác."""
 
-    def __init__(self, strategy: str = "bayesian", min_votes: int = 20):
-        """strategy: "count" (số lượt), "mean" (rating TB) hoặc "bayesian" (trung bình có damping)."""
-        if strategy not in ["count", "mean", "bayesian"]:
+    def __init__(self, strategy: str = "bayesian", min_votes: int = 20,
+                 threshold: float = RELEVANT_THRESHOLD):
+        """strategy: "likes" (số lượt thích, rating >= threshold), "count" (số lượt đánh giá),
+        "mean" (rating TB) hoặc "bayesian" (trung bình có damping).
+
+        Đánh giá top-N dùng "likes" để cùng định nghĩa "thích" với các model khác.
+        """
+        if strategy not in ["likes", "count", "mean", "bayesian"]:
             raise ValueError(f"Chiến lược {strategy} không hợp lệ.")
         self.strategy = strategy
         self.min_votes = min_votes
+        self.threshold = threshold
         self.item_scores_: dict[int, float] = {}
         self.ranked_items_: list[int] = []
         self.user_seen_: dict[int, set[int]] = {}
@@ -26,7 +32,9 @@ class PopularityRecommender(BaseRecommender):
         global_mean = float(train_df[COL_RATING].mean())
         m = self.min_votes
 
-        if self.strategy == "count":
+        if self.strategy == "likes":
+            scores = (train_df[COL_RATING] >= self.threshold).groupby(train_df[COL_ITEM]).sum().astype(float)
+        elif self.strategy == "count":
             scores = stats["count"].astype(float)
         elif self.strategy == "mean":
             filtered = stats[stats["count"] >= m]
@@ -38,7 +46,7 @@ class PopularityRecommender(BaseRecommender):
             r = stats["mean"]
             scores = (v / (v + m)) * r + (m / (v + m)) * global_mean
 
-        scores = scores.sort_values(ascending=False)
+        scores = scores.sort_values(ascending=False, kind="stable")
         self.item_scores_ = {int(mid): float(sc) for mid, sc in scores.items()}
         self.ranked_items_ = list(self.item_scores_.keys())
         self.user_seen_ = (
@@ -61,3 +69,8 @@ class PopularityRecommender(BaseRecommender):
     def top_movies(self, n: int = 10) -> list:
         """Top n phim toàn cục (dùng cho cold-start user mới)."""
         return self.ranked_items_[:n]
+
+    def recommend_from_items(self, liked_items: list, k: int = 10) -> list:
+        """Top phim phổ biến, bỏ các phim người dùng đã chọn."""
+        chosen = set(liked_items)
+        return [m for m in self.ranked_items_ if m not in chosen][:k]

@@ -69,9 +69,11 @@ class HybridRecommender(BaseRecommender):
         """
         if self.mode == "filter":
             candidates = self._safe_scores(self.models[0], user_id)
-            ranker = self._safe_scores(self.models[1], user_id)
             self.candidate_counts_[user_id] = len(candidates)
-            return {item: ranker.get(item, 0.0) for item in candidates}
+            if not candidates:
+                return {}
+            # Chỉ chấm điểm ứng viên của luật, không chấm toàn bộ catalog
+            return self.models[1].score_candidates(user_id, list(candidates))
 
         total: dict = {}
         for model, w in zip(self.models, self.weights):

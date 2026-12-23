@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pandas as pd
+import pytest
 
 from src.fpgrowth_scratch import fpgrowth_scratch
 from src.mining import (
@@ -67,3 +68,19 @@ def test_support_threshold_respected():
         run_eclat(tx, min_support=min_sup),
     ):
         assert (res["support"] >= min_sup - 1e-12).all()
+
+
+@pytest.mark.parametrize("max_len", [1, 2, 3, 4, None])
+def test_projected_fpgrowth_matches_mlxtend(max_len):
+    """FP-Growth dạng chiếu cho cùng tập itemset và support với mlxtend ở mọi max_len."""
+    import numpy as np
+    from src.mining import check_same_result, run_fpgrowth, run_fpgrowth_projected
+    from src.transactions import to_onehot
+
+    rng = np.random.default_rng(3)
+    p = np.linspace(0.7, 0.1, 12)
+    tx = [np.flatnonzero(rng.random(12) < p).tolist() or [0] for _ in range(80)]
+    a = run_fpgrowth(to_onehot(tx), 0.1, max_len)
+    b = run_fpgrowth_projected(tx, 0.1, max_len)
+    assert len(a) == len(b) > 0
+    assert check_same_result(a, b)

@@ -6,14 +6,19 @@ import pandas as pd
 from scipy.sparse.linalg import svds
 
 from src.config import COL_ITEM, COL_RATING, COL_USER
-from src.recommenders.base import BaseRecommender
+from src.recommenders.base import BaseRecommender, rank_top_k
 
 
 class SVDRecommender(BaseRecommender):
     """Phân rã ma trận user-item thành yếu tố tiềm ẩn."""
 
     def __init__(self, n_factors: int = 50, use_bias: bool = True):
-        """Khởi tạo số nhân tố tiềm ẩn."""
+        """n_factors: số nhân tố tiềm ẩn.
+
+        use_bias=True : trừ trung bình của user trên các ô có rating rồi mới phân rã.
+        use_bias=False: phân rã thẳng ma trận rating, ô trống = 0 (PureSVD, Cremonesi và cộng sự, 2010).
+        """
+        super().__init__()
         self.n_factors = n_factors
         self.use_bias = use_bias
 
@@ -74,7 +79,8 @@ class SVDRecommender(BaseRecommender):
         if self.use_bias:
             recon = recon + self.user_means_[:, None]
 
-        self.pred_matrix_ = np.clip(recon, 0.5, 5.0)
+        # Giữ điểm chưa cắt: xếp hạng trên điểm đã cắt ở 5.0 sẽ tạo nhiều phim đồng hạng ở đầu danh sách
+        self.pred_matrix_ = recon.astype(np.float32)
         return self
 
     def predict(self, user_id: int, movie_id: int) -> float:
@@ -83,26 +89,30 @@ class SVDRecommender(BaseRecommender):
             return self.global_mean_
         u_idx = self.user_to_idx_[user_id]
         i_idx = self.item_to_idx_[movie_id]
-        return float(self.pred_matrix_[u_idx, i_idx])
+        return float(np.clip(self.pred_matrix_[u_idx, i_idx], 0.5, 5.0))
 
     def score_items(self, user_id: int) -> dict:
-        """Điểm dự đoán cho mọi phim chưa xem."""
+        """Điểm (chưa cắt) cho mọi phim."""
         if user_id not in self.user_to_idx_:
             return {}
         u_idx = self.user_to_idx_[user_id]
         scores = self.pred_matrix_[u_idx]
         return {self.idx_to_item_[i]: float(scores[i]) for i in range(len(scores))}
 
+    def score_candidates(self, user_id: int, items: list) -> dict:
+        """Tra điểm của riêng các phim ứng viên."""
+        if user_id not in self.user_to_idx_:
+            return {m: 0.0 for m in items}
+        row = self.pred_matrix_[self.user_to_idx_[user_id]]
+        return {m: float(row[self.item_to_idx_[m]]) if m in self.item_to_idx_ else 0.0 for m in items}
+
     def recommend(self, user_id: int, k: int = 10, exclude_seen: bool = True) -> list:
-        """Top-k theo rating dự đoán."""
-        scores = self.score_items(user_id)
-        if not scores:
+        """Top-k theo điểm dự đoán chưa cắt."""
+        if user_id not in self.user_to_idx_:
             return []
-        if exclude_seen:
-            for mid in self.user_seen_.get(user_id, set()):
-                scores.pop(mid, None)
-        ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-        return [mid for mid, _ in ranked[:k]]
+        seen = [self.item_to_idx_[m] for m in self.user_seen_[user_id]] if exclude_seen else None
+        top = rank_top_k(self.pred_matrix_[self.user_to_idx_[user_id]], k, seen)
+        return [self.idx_to_item_[int(i)] for i in top]
 
     def tune_n_factors(self, train_df: pd.DataFrame, valid_df: pd.DataFrame, grid: list) -> dict:
         """Chọn n_factors tốt nhất trên tập validation (theo RMSE)."""

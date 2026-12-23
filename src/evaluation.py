@@ -10,8 +10,12 @@ import pandas as pd
 from src.config import (
     COL_ITEM,
     COL_RATING,
+    COL_TS,
     COL_USER,
+    COLD_START_FRAC,
+    COLD_START_NS,
     EVAL_USER_BINS,
+    LONG_TAIL_RATIO,
     RELEVANT_THRESHOLD,
     TOP_K,
     TOP_K_LIST,
@@ -127,6 +131,18 @@ def novelty(all_recs: list, item_popularity: dict) -> float:
             if p > 0:
                 scores.append(-math.log2(p))
     return float(np.mean(scores)) if scores else 0.0
+
+
+def long_tail_items(train: pd.DataFrame, ratio: float = LONG_TAIL_RATIO) -> set:
+    """Tập phim đuôi dài: ratio (mặc định 80%) số phim có ít rating nhất trong train."""
+    counts = train[COL_ITEM].value_counts()
+    return set(counts.index[len(counts) - int(round(ratio * len(counts))):])
+
+
+def long_tail_share(all_recs: list, tail: set) -> float:
+    """Tỉ lệ gợi ý rơi vào nhóm phim đuôi dài."""
+    flat = [item for recs in all_recs for item in recs]
+    return sum(item in tail for item in flat) / len(flat) if flat else 0.0
 
 
 def _lookup_similarity(item_similarity, item_a, item_b) -> float:
@@ -255,6 +271,7 @@ def evaluate_model_multi_k(
     ks: list | None = None,
     rating_metrics: bool = True,
     users: list | None = None,
+    recs_out: dict | None = None,
 ) -> tuple[list[dict], pd.DataFrame]:
     """Đánh giá model đã fit với nhiều k chỉ bằng MỘT lần gọi recommend (k lớn nhất) cho mỗi user.
 
@@ -263,6 +280,7 @@ def evaluate_model_multi_k(
         per_user : DataFrame (user_id, k, precision, recall, hit_rate, ndcg, map) để kiểm định ghép cặp.
     Đồng thời đo độ trễ gợi ý của từng user (latency_ms_p50, latency_ms_p95).
     users: giới hạn tập user đánh giá (mặc định mọi user có phim "thích" trong test).
+    recs_out: nếu truyền một dict thì được điền {user_id: danh sách gợi ý} để dùng lại (vd tính độ phủ giải thích).
     """
     k_list = sorted(TOP_K_LIST if ks is None else ks)
     k_max = k_list[-1]
@@ -277,7 +295,13 @@ def evaluate_model_multi_k(
         start = time.perf_counter()
         recs_by_user[user_id] = model.recommend(user_id, k=k_max, exclude_seen=True)
         latencies.append((time.perf_counter() - start) * 1000)
+    if recs_out is not None:
+        recs_out.update(recs_by_user)
 
+    tail = long_tail_items(train)
+    # Hybrid lọc rồi xếp hạng: số ứng viên phải chấm điểm cho mỗi user
+    candidates = getattr(model, "candidate_counts_", None) or {}
+    n_candidates = float(np.mean([candidates[u] for u in eval_users if u in candidates])) if candidates else float("nan")
     n_items = int(train[COL_ITEM].nunique())
     item_pop = (train[COL_ITEM].value_counts() / len(train)).to_dict() if len(train) > 0 else {}
     rmse_val, mae_val = (_evaluate_rating_predictions(model, test) if rating_metrics
@@ -302,6 +326,8 @@ def evaluate_model_multi_k(
             **{key: float(np.mean([r[key] for r in user_rows])) if user_rows else 0.0 for key in keys},
             "coverage": coverage(all_recs, n_items),
             "novelty": novelty(all_recs, item_pop),
+            "long_tail_share": long_tail_share(all_recs, tail),
+            "n_candidates": n_candidates,
             **_fallback_stats(model, eval_users, k),
             **lat,
             "rmse": rmse_val,
@@ -329,11 +355,13 @@ def compare_models(
     ks: list | None = None,
     rating_metrics: bool = True,
     return_per_user: bool = False,
+    recs_out: dict | None = None,
 ):
     """Huấn luyện/đánh giá nhiều model, trả về bảng so sánh theo từng k.
 
     Thêm cột fit_time_sec (thời gian huấn luyện/khai phá). Với return_per_user=True trả thêm
     bảng metric theo từng user (cột model) để chạy paired_wilcoxon.
+    recs_out: nếu truyền một dict thì được điền {tên model: {user_id: danh sách gợi ý}}.
     """
     rows, per_user = [], []
     for model in models:
@@ -341,7 +369,10 @@ def compare_models(
         model.fit(train)
         fit_time = time.perf_counter() - start
         model_name = getattr(model, "name", model.__class__.__name__)
-        res_rows, pu = evaluate_model_multi_k(model, train, test, ks=ks, rating_metrics=rating_metrics)
+        recs = {}
+        res_rows, pu = evaluate_model_multi_k(model, train, test, ks=ks, rating_metrics=rating_metrics, recs_out=recs)
+        if recs_out is not None:
+            recs_out[model_name] = recs
         rows.extend({"model": model_name, "fit_time_sec": fit_time, **r} for r in res_rows)
         per_user.append(pu.assign(model=model_name))
 
@@ -357,10 +388,12 @@ def paired_wilcoxon(per_user: pd.DataFrame, model_a: str, model_b: str,
                     metric: str = "ndcg", k: int = TOP_K) -> dict:
     """Kiểm định Wilcoxon signed-rank (ghép cặp theo user) giữa hai model trên một metric @k.
 
-    Trả về mean của mỗi model, hiệu trung bình (a - b), thống kê và p-value.
+    Trả về mean của mỗi model, hiệu trung bình (a - b), thống kê, p-value và effect_size.
+    effect_size: hệ số tương quan hạng (matched-pairs rank-biserial) trong [-1, 1]; dương nghĩa là a tốt hơn b.
+    Với hàng nghìn user, khác biệt rất nhỏ cũng có p-value thấp, nên cần xem cả effect_size.
     Nếu hai model cho kết quả giống hệt nhau ở mọi user thì p-value = 1.
     """
-    from scipy.stats import wilcoxon
+    from scipy.stats import rankdata, wilcoxon
 
     sub = per_user[per_user["k"] == k]
     a = sub[sub["model"] == model_a].set_index(COL_USER)[metric]
@@ -368,12 +401,15 @@ def paired_wilcoxon(per_user: pd.DataFrame, model_a: str, model_b: str,
     a, b = a.align(b, join="inner")
     diff = a - b
     if len(diff) == 0 or np.allclose(diff, 0):
-        stat, p = float("nan"), 1.0
+        stat, p, effect = float("nan"), 1.0, 0.0
     else:
         stat, p = wilcoxon(a, b)
+        nonzero = diff[diff != 0]
+        ranks = rankdata(nonzero.abs())
+        effect = float((ranks * np.sign(nonzero)).sum() / ranks.sum())
     return {"model_a": model_a, "model_b": model_b, "metric": f"{metric}@{k}", "n_users": int(len(diff)),
             "mean_a": float(a.mean()), "mean_b": float(b.mean()), "mean_diff": float(diff.mean()),
-            "statistic": float(stat), "p_value": float(p)}
+            "statistic": float(stat), "p_value": float(p), "effect_size": effect}
 
 
 def aggregate_runs(runs: pd.DataFrame, by: list | None = None) -> pd.DataFrame:
@@ -449,4 +485,84 @@ def evaluate_by_user_group(
             }
         )
 
+    return pd.DataFrame(rows)
+
+
+def user_group_metrics(per_user: pd.DataFrame, train: pd.DataFrame, bins: list | None = None,
+                       k: int = TOP_K) -> pd.DataFrame:
+    """Như evaluate_by_user_group nhưng tính từ bảng metric theo từng user, không phải gọi recommend lại.
+
+    per_user: bảng của compare_models(return_per_user=True). Trả về mỗi (model, user_group) một dòng.
+    """
+    metrics = ["precision", "recall", "hit_rate", "ndcg", "map"]
+    sub = per_user[per_user["k"] == k]
+    history = sub[COL_USER].map(train.groupby(COL_USER).size()).fillna(0)
+    groups = pd.cut(history, bins=EVAL_USER_BINS if bins is None else bins, right=False)
+    grouped = sub.assign(user_group=groups).groupby(["model", "user_group"], sort=False, observed=True)
+    out = pd.concat([grouped.size().rename("n_users"), grouped[metrics].mean()], axis=1).reset_index()
+    out = out.sort_values("user_group", kind="stable").reset_index(drop=True)
+    return out.assign(user_group=out["user_group"].astype(str))
+
+
+def explanation_coverage(recs_by_model: dict, rule_model, k: int = TOP_K) -> pd.DataFrame:
+    """Độ phủ giải thích: tỉ lệ gợi ý trong top-k có ít nhất một luật khớp với lịch sử thích của user.
+
+    recs_by_model: {tên model: {user_id: danh sách gợi ý}}; rule_model: AssocRuleRecommender đã fit trên cùng train.
+    Mọi model dùng chung một bộ luật nên so sánh được với nhau, kể cả model không dựa trên luật.
+    avg_rules và avg_antecedent_len chỉ tính trên các gợi ý giải thích được.
+    """
+    users = {u for recs in recs_by_model.values() for u in recs}
+    explained = {u: rule_model.explained_items(rule_model.get_liked_items(u)) for u in users}
+    rows = []
+    for name, recs in recs_by_model.items():
+        n_recs = sum(len(r[:k]) for r in recs.values())
+        hits = [explained[u][m] for u, r in recs.items() for m in r[:k] if m in explained[u]]
+        rows.append({
+            "model": name, "k": k,
+            "explanation_coverage": len(hits) / n_recs if n_recs else 0.0,
+            "avg_rules": float(np.mean([h[0] for h in hits])) if hits else float("nan"),
+            "avg_antecedent_len": float(np.mean([h[1] for h in hits])) if hits else float("nan"),
+        })
+    return pd.DataFrame(rows)
+
+
+def evaluate_cold_start(models: list, train: pd.DataFrame, test: pd.DataFrame, ns: list | None = None,
+                        frac: float = COLD_START_FRAC, seed: int = 0, k: int = TOP_K) -> pd.DataFrame:
+    """Mô phỏng người dùng mới: chỉ biết n phim đầu tiên họ thích.
+
+    1. Chọn ngẫu nhiên frac số user làm "user mới" và bỏ hẳn họ khỏi dữ liệu huấn luyện.
+    2. Fit từng model trên các user còn lại.
+    3. Với mỗi user mới, đưa n phim thích sớm nhất trong train của họ vào recommend_from_items.
+    4. Chấm trên các phim họ thích trong test. Các phim khác họ đã rate trong train bị loại khỏi ứng viên,
+       nên tập ứng viên giống nhau ở mọi n.
+    Chỉ xét user có ít nhất max(ns) phim thích trong train, để mọi n dùng chung một nhóm user.
+    Trả về mỗi (model, n) một dòng; user_coverage = tỉ lệ user nhận được ít nhất một gợi ý.
+    """
+    ns = sorted(COLD_START_NS if ns is None else ns)
+    relevant = get_relevant_items(test)
+    liked = train[train[COL_RATING] >= RELEVANT_THRESHOLD].sort_values([COL_USER, COL_TS], kind="stable")
+    history = liked[liked[COL_USER].isin(relevant)].groupby(COL_USER)[COL_ITEM].apply(list)
+    eligible = history[history.map(len) >= ns[-1]].index.to_numpy()
+    if not len(eligible):
+        return pd.DataFrame()
+    size = min(len(eligible), max(1, int(round(frac * train[COL_USER].nunique()))))
+    cold = np.sort(np.random.default_rng(seed).choice(eligible, size=size, replace=False))
+    is_cold = train[COL_USER].isin(cold)
+    warm_train = train[~is_cold]
+    seen = train[is_cold].groupby(COL_USER)[COL_ITEM].apply(set).to_dict()
+
+    rows = []
+    for model in models:
+        model.fit(warm_train)
+        for n in ns:
+            user_rows, n_served = [], 0
+            for u in cold:
+                given = history[u][:n]
+                recs = model.recommend_from_items(given, k=k + len(seen[u]))
+                recs = [m for m in recs if m not in seen[u]][:k]
+                n_served += bool(recs)
+                user_rows.append(_user_metrics(recs, relevant[u], k))
+            rows.append({"model": getattr(model, "name", model.__class__.__name__), "n_items": n, "k": k,
+                         "n_users": len(cold), **pd.DataFrame(user_rows).mean().to_dict(),
+                         "user_coverage": n_served / len(cold)})
     return pd.DataFrame(rows)

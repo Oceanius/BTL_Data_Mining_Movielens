@@ -153,16 +153,15 @@ def remove_redundant_rules(rules: pd.DataFrame) -> pd.DataFrame:
     """
     if rules.empty:
         return rules.copy()
-    keep = pd.Series(True, index=rules.index)
-    for _, grp in rules.groupby("consequents", sort=False):
-        if len(grp) < 2:
-            continue
-        ants, confs, idx = grp["antecedents"].tolist(), grp["confidence"].tolist(), grp.index.tolist()
-        for a in range(len(idx)):
-            for b in range(len(idx)):
-                if a != b and ants[b] < ants[a] and confs[b] >= confs[a] - 1e-12:
-                    keep[idx[a]] = False
-                    break
+    ants, cons = rules["antecedents"].tolist(), rules["consequents"].tolist()
+    confs = rules["confidence"].tolist()
+    # Tra trực tiếp các tập con của vế trái (vế trái ngắn nên ít tập con), khỏi so mọi cặp luật
+    conf_of = dict(zip(zip(ants, cons), confs))
+    keep = [
+        not any(conf_of.get((frozenset(sub), c), -np.inf) >= conf - 1e-12
+                for r in range(1, len(ant)) for sub in itertools.combinations(ant, r))
+        for ant, c, conf in zip(ants, cons, confs)
+    ]
     return rules[keep].reset_index(drop=True)
 
 

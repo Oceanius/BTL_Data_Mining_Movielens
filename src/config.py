@@ -64,14 +64,22 @@ MIN_LIFT = 1.2
 
 # --- Đánh giá ---
 EVAL_USER_BINS = [0, 20, 50, 100, float("inf")]
+LONG_TAIL_RATIO = 0.8      # đuôi dài = 80% số phim có ít rating nhất
+COLD_START_NS = [1, 3, 5, 10]   # mô phỏng người dùng mới: số phim đã thích được cho biết
+COLD_START_FRAC = 0.1      # tỉ lệ user đóng vai người dùng mới trong mô phỏng
 TUNE_METRIC = "ndcg"       # chọn tham số trên validation theo NDCG@TOP_K
 
 # Lưới tham số tune trên validation (run_eval.py). Giữ nhỏ để chạy vừa Kaggle CPU.
 TUNE_GRID = {
     "assoc": {"min_support": [0.05, 0.1], "min_conf": [0.3, 0.5], "score_by": ["confidence", "conf_x_lift"],
               "agg": ["max", "sum"]},
+    "pair_rules": {"min_support": [0.02, 0.01], "min_conf": [0.1, 0.3], "score_by": ["confidence", "conf_x_lift"],
+                   "agg": ["max", "sum"]},
+    "adaptive": {"max_rules": [100, 300], "min_conf": [0.1, 0.3], "score_by": ["confidence", "conf_x_lift"],
+                 "agg": ["max", "sum"]},
     "item_cf": {"k_neighbors": [20, 50, 100], "sim": ["cosine", "jaccard"]},
     "user_cf": {"k_neighbors": [20, 50, 100]},
-    "svd": {"n_factors": [20, 50, 100]},
+    "svd": {"n_factors": [20, 50, 100], "use_bias": [False, True]},
+    "ease": {"reg": [100, 250, 500, 1000]},
     "hybrid": {"weights": [[0.3, 0.7], [0.5, 0.5], [0.7, 0.3]]},
 }
