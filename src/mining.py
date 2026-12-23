@@ -4,11 +4,15 @@ from __future__ import annotations
 import math
 import time
 import tracemalloc
+import warnings
 from collections import defaultdict
 
 import numpy as np
 import pandas as pd
-from mlxtend.frequent_patterns import apriori, fpgrowth
+
+# mlxtend bật lại mọi DeprecationWarning khi import; khôi phục bộ lọc để notebook không bị ngập cảnh báo
+with warnings.catch_warnings():
+    from mlxtend.frequent_patterns import apriori, fpgrowth
 
 from .config import COL_ITEM, COL_TITLE, TOP_N_ITEMS
 from .fpgrowth_scratch import fpgrowth_scratch
