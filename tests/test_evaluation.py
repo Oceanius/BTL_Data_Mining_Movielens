@@ -221,3 +221,78 @@ def test_average_per_user_over_seeds():
     avg = average_per_user(pu).set_index("user_id")
     assert avg.loc[1, "ndcg"] == pytest.approx(0.5)
     assert avg.loc[2, "ndcg"] == pytest.approx(0.5)
+
+
+# ---------------------------------------------------------------- độ đo và mô phỏng bổ sung
+def _toy(n_users=40, n_items=25, seed=0):
+    rng = np.random.default_rng(seed)
+    rows = [(u, int(m), float(rng.integers(3, 6)), t) for u in range(n_users)
+            for t, m in enumerate(rng.choice(n_items, 15, replace=False))]
+    df = pd.DataFrame(rows, columns=["user_id", "movie_id", "rating", "timestamp"])
+    return df[df["timestamp"] % 5 != 0], df[df["timestamp"] % 5 == 0]
+
+
+def test_long_tail_share():
+    from src.evaluation import long_tail_items, long_tail_share
+    train = pd.DataFrame({"movie_id": [1] * 5 + [2] * 4 + [3] * 3 + [4] * 2 + [5]})
+    tail = long_tail_items(train, 0.8)
+    assert tail == {2, 3, 4, 5}
+    assert long_tail_share([[1, 2], [1, 5]], tail) == 0.5
+    assert long_tail_share([], tail) == 0.0
+
+
+def test_wilcoxon_effect_size_sign():
+    from src.evaluation import paired_wilcoxon
+    base = pd.DataFrame({"user_id": range(6), "k": 10})
+    pu = pd.concat([base.assign(model="A", ndcg=[.5, .6, .7, .8, .9, .1]),
+                    base.assign(model="B", ndcg=[.4, .4, .4, .4, .4, .7])])
+    # hiệu: .1 .2 .3 .4 .5 -.6 -> hạng 1..6 -> (15 - 6) / 21
+    assert paired_wilcoxon(pu, "A", "B")["effect_size"] == pytest.approx(9 / 21)
+    assert paired_wilcoxon(pu, "B", "A")["effect_size"] == pytest.approx(-9 / 21)
+
+
+def test_user_group_metrics_matches_evaluate_by_user_group():
+    from src.evaluation import compare_models, evaluate_by_user_group, user_group_metrics
+    from src.recommenders.popularity import PopularityRecommender
+    train, test = _toy()
+    train = train.drop(train[(train["user_id"] < 10) & (train["timestamp"] > 6)].index)
+    model = PopularityRecommender(strategy="likes")
+    _, pu = compare_models([model], train, test, ks=[10], rating_metrics=False, return_per_user=True)
+    a = user_group_metrics(pu, train, bins=[0, 8, 100], k=10)
+    b = evaluate_by_user_group(model, train, test, bins=[0, 8, 100], k=10)
+    assert a["user_group"].tolist() == b["user_group"].tolist() and len(a) == 2
+    np.testing.assert_allclose(a[["n_users", "ndcg", "recall"]], b[["n_users", "ndcg", "recall"]])
+
+
+def test_explanation_coverage():
+    from src.evaluation import explanation_coverage
+
+    class Rules:
+        def get_liked_items(self, u): return {u}
+        def explained_items(self, liked): return {10: (3, 1), 11: (1, 2)} if 1 in liked else {}
+
+    out = explanation_coverage({"m": {1: [10, 11, 12, 13], 2: [10, 11, 12, 13]}}, Rules(), k=4).iloc[0]
+    assert out["explanation_coverage"] == pytest.approx(2 / 8)
+    assert out["avg_rules"] == 2.0 and out["avg_antecedent_len"] == 1.5
+
+
+def test_cold_start_users_are_held_out_and_seen_items_excluded():
+    from src.evaluation import evaluate_cold_start
+    from src.recommenders.base import BaseRecommender
+    train, test = _toy()
+    calls = []
+
+    class Spy(BaseRecommender):
+        def fit(self, df):
+            self.users = set(df["user_id"]); return self
+        def recommend_from_items(self, liked, k=10):
+            calls.append((self.users, list(liked))); return list(range(25))[:k]
+
+    out = evaluate_cold_start([Spy()], train, test, ns=[1, 3], frac=0.25, seed=0, k=5)
+    assert out["n_items"].tolist() == [1, 3] and set(out["n_users"]) == {10}
+    warm = calls[0][0]
+    assert len(warm) == 30
+    likes = train[train["rating"] >= 4].sort_values("timestamp").groupby("user_id")["movie_id"].apply(list)
+    cold = sorted(set(train["user_id"]) - warm)
+    assert [c[1] for c in calls] == [likes[u][:n] for n in (1, 3) for u in cold]
+    assert out["ndcg"].nunique() == 1        # cùng danh sách gợi ý và cùng tập loại trừ ở mọi n

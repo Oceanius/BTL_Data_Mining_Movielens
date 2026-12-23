@@ -6,6 +6,7 @@ Chạy:
     python scripts/run_eval.py --seeds 42 43      # chỉ chạy một số seed (vd khi chia việc giữa các phiên Kaggle)
     python scripts/run_eval.py --no-temporal      # bỏ lượt chia thời gian
     python scripts/run_eval.py --tune-per-seed    # tune lại cho từng lượt chạy (chặt hơn, chậm gấp đôi)
+    python scripts/run_eval.py --no-cold-start    # bỏ phần mô phỏng người dùng mới
     python scripts/run_eval.py --fresh            # bỏ qua kết quả từng lượt đã lưu, chạy lại từ đầu
     python scripts/run_eval.py --rating-metrics   # tính thêm RMSE/MAE cho model dự đoán rating (chậm)
 
@@ -16,6 +17,7 @@ Giao thức (PLAN.md mục 4, không chạm test cho tới bước cuối):
     3. Tune MỘT lần trên validation cắt (ngẫu nhiên) từ train của seed config.SEEDS[0], theo NDCG@TOP_K,
        rồi dùng chung tham số tốt nhất cho mọi lượt. --tune-per-seed: tune riêng cho từng lượt.
     4. Mỗi lượt: fit lại trên toàn bộ train của lượt đó, đánh giá MỘT lần trên test.
+       Mỗi lượt chia ngẫu nhiên còn đo độ phủ giải thích và mô phỏng người dùng mới (chỉ biết 1, 3, 5, 10 phim).
     5. Gộp mean ± std qua các seed, kiểm định Wilcoxon (trên metric trung bình qua seed của từng user) + Holm,
        lưu bảng và hình vào reports/.
 
@@ -41,13 +43,16 @@ from src.evaluation import (
     aggregate_runs,
     average_per_user,
     compare_models,
-    evaluate_by_user_group,
+    evaluate_cold_start,
     evaluate_model_multi_k,
+    explanation_coverage,
     holm_correction,
     paired_wilcoxon,
+    user_group_metrics,
 )
 from src.preprocessing import load_all_ratings, load_processed, make_split, train_valid_split
-from src.recommenders.assoc_rule import AssocRuleRecommender
+from src.recommenders.assoc_rule import AdaptiveRuleRecommender, AssocRuleRecommender
+from src.recommenders.ease import EASERecommender
 from src.recommenders.hybrid import HybridRecommender
 from src.recommenders.item_cf import ItemCFRecommender
 from src.recommenders.popularity import PopularityRecommender
@@ -58,7 +63,9 @@ from src.recommenders.user_cf import UserCFRecommender
 logger = utils.get_logger("run_eval")
 
 ASSOC_MAX_LEN = 3          # vế trái tối đa 2 phim: đủ cho gợi ý, tránh bùng nổ số itemset trên ml-1m
+RULE_ALGO = "fpgrowth_projected"   # cùng tập luật với "fpgrowth" của mlxtend, nhanh hơn nhiều trên giao dịch dài
 TUNE_MAX_USERS = 2000      # số user (lấy mẫu cố định) dùng để chấm điểm khi tune, cho nhanh
+RUNS_VERSION = "v2"        # đổi khi thêm/sửa model, để không dùng lẫn kết quả từng lượt đã lưu của bản cũ
 
 
 # -----------------------------------------------------------------------------
@@ -69,19 +76,41 @@ def _named(model, name: str):
     return model
 
 
-def make_assoc(params: dict, with_fallback: bool = True) -> AssocRuleRecommender:
-    """AssocRule với tham số đã chọn; fallback = Popularity theo số lượt (chuẩn cho top-N)."""
+def _fallback(with_fallback: bool):
+    """Popularity theo số lượt thích, dùng khi luật không đủ gợi ý."""
+    return PopularityRecommender(strategy="likes") if with_fallback else None
+
+
+def make_assoc(params: dict, with_fallback: bool = True, max_len: int = ASSOC_MAX_LEN) -> AssocRuleRecommender:
+    """Luật với một min_support chung cho mọi phim."""
     return AssocRuleRecommender(
-        min_support=params["min_support"], min_conf=params["min_conf"], min_lift=config.MIN_LIFT,
-        score_by=params["score_by"], agg=params["agg"], max_len=ASSOC_MAX_LEN, top_n_items=None,
-        fallback=PopularityRecommender(strategy="count") if with_fallback else None,
+        min_support=params["min_support"], min_conf=params["min_conf"], min_lift=config.MIN_LIFT, algo=RULE_ALGO,
+        score_by=params["score_by"], agg=params["agg"], max_len=max_len, top_n_items=None,
+        fallback=_fallback(with_fallback),
     )
 
+
+def make_pair_rules(params: dict) -> AssocRuleRecommender:
+    """Chỉ dùng luật cặp A -> B (theo Osadchiy và cộng sự, 2019)."""
+    return make_assoc(params, max_len=2)
+
+
+def make_adaptive(params: dict) -> AdaptiveRuleRecommender:
+    """Luật với min_support riêng cho từng phim đích (theo Lin và cộng sự, 2002)."""
+    return AdaptiveRuleRecommender(
+        max_rules=params["max_rules"], min_conf=params["min_conf"], max_len=ASSOC_MAX_LEN,
+        score_by=params["score_by"], agg=params["agg"], fallback=_fallback(True),
+    )
+
+
+# Các model luật: score_by và agg đổi được mà không cần khai phá lại
+RULE_FACTORIES = {"assoc": make_assoc, "pair_rules": make_pair_rules, "adaptive": make_adaptive}
 
 FACTORIES = {
     "item_cf": lambda p: ItemCFRecommender(k_neighbors=p["k_neighbors"], sim=p["sim"]),
     "user_cf": lambda p: UserCFRecommender(k_neighbors=p["k_neighbors"]),
-    "svd": lambda p: SVDRecommender(n_factors=p["n_factors"]),
+    "svd": lambda p: SVDRecommender(n_factors=p["n_factors"], use_bias=p["use_bias"]),
+    "ease": lambda p: EASERecommender(reg=p["reg"]),
 }
 
 
@@ -117,26 +146,25 @@ def tune_all(train_sub: pd.DataFrame, valid: pd.DataFrame, users: list, quick: b
             if score > best_score:
                 best_score, best[name] = score, params
 
-    # Luật: chỉ khai phá lại khi đổi min_support/min_conf; score_by và agg đổi được không cần fit lại
-    space = config.TUNE_GRID["assoc"]
-    best_score = float("-inf")
-    for sup, conf in itertools.product(*( [space[k][:1] if quick else space[k] for k in ("min_support", "min_conf")] )):
-        start = time.perf_counter()
-        base = {"min_support": sup, "min_conf": conf, "score_by": space["score_by"][0], "agg": space["agg"][0]}
-        model = make_assoc(base).fit(train_sub)
-        fit_sec = time.perf_counter() - start
-        logger.info("tune assoc min_support=%.3f min_conf=%.2f: %d luật (%.1fs)", sup, conf, len(model.rules), fit_sec)
-        for score_by, agg in itertools.product(space["score_by"][:1] if quick else space["score_by"],
-                                               space["agg"][:1] if quick else space["agg"]):
-            model.score_by, model.agg = score_by, agg
-            model._w = model._rule_scores()
-            params = {**base, "score_by": score_by, "agg": agg}
-            score = _score(model, train_sub, valid, users)
-            records.append({"model": "assoc", "params": str(params), "score": score, "seconds": fit_sec,
-                            "n_rules": len(model.rules)})
-            logger.info("tune assoc %s -> %s=%.4f", params, config.TUNE_METRIC, score)
-            if score > best_score:
-                best_score, best["assoc"] = score, params
+    # Model luật: chỉ khai phá lại khi đổi tham số khai phá; score_by và agg đổi được không cần fit lại
+    for name, factory in RULE_FACTORIES.items():
+        space = config.TUNE_GRID[name]
+        best_score = float("-inf")
+        for mining in _grid({k: v for k, v in space.items() if k not in ("score_by", "agg")}, quick):
+            start = time.perf_counter()
+            model = factory({**mining, "score_by": space["score_by"][0], "agg": space["agg"][0]}).fit(train_sub)
+            fit_sec = time.perf_counter() - start
+            logger.info("tune %s %s: %d luật (%.1fs)", name, mining, len(model.rules), fit_sec)
+            for scoring in _grid({k: space[k] for k in ("score_by", "agg")}, quick):
+                model.score_by, model.agg = scoring["score_by"], scoring["agg"]
+                model._w = model._rule_scores()
+                params = {**mining, **scoring}
+                score = _score(model, train_sub, valid, users)
+                records.append({"model": name, "params": str(params), "score": score, "seconds": fit_sec,
+                                "n_rules": len(model.rules)})
+                logger.info("tune %s %s -> %s=%.4f", name, params, config.TUNE_METRIC, score)
+                if score > best_score:
+                    best_score, best[name] = score, params
 
     # Hybrid blend (luật + SVD): tune trọng số
     blend = HybridRecommender([make_assoc(best["assoc"], with_fallback=False),
@@ -151,7 +179,7 @@ def tune_all(train_sub: pd.DataFrame, valid: pd.DataFrame, users: list, quick: b
 # Đánh giá cuối trên test
 # -----------------------------------------------------------------------------
 def build_models(best: dict | None = None, seed: int = config.SEED) -> list:
-    """Khởi tạo danh sách model (Random, Popularity, AssocRule có/không fallback, ItemCF, UserCF, SVD, Hybrid).
+    """Khởi tạo danh sách model: Random, Popularity, các model luật, ItemCF, UserCF, SVD, EASE, Hybrid.
 
     best: tham số đã tune; None thì dùng giá trị đầu của mỗi lưới trong config.
     """
@@ -160,18 +188,33 @@ def build_models(best: dict | None = None, seed: int = config.SEED) -> list:
         best["hybrid_blend"] = {"weights": config.TUNE_GRID["hybrid"]["weights"][0]}
     return [
         _named(RandomRecommender(seed=seed), "Random"),
-        _named(PopularityRecommender(strategy="count"), "Popularity"),
+        _named(PopularityRecommender(strategy="likes"), "Popularity"),
         _named(make_assoc(best["assoc"]), "AssocRule"),
         _named(make_assoc(best["assoc"], with_fallback=False), "AssocRule (không fallback)"),
+        _named(make_pair_rules(best["pair_rules"]), "PairRule"),
+        _named(make_adaptive(best["adaptive"]), "AdaptiveRule"),
         _named(FACTORIES["item_cf"](best["item_cf"]), "ItemCF"),
         _named(FACTORIES["user_cf"](best["user_cf"]), "UserCF"),
         _named(FACTORIES["svd"](best["svd"]), "SVD"),
+        _named(FACTORIES["ease"](best["ease"]), "EASE"),
         _named(HybridRecommender([make_assoc(best["assoc"], with_fallback=False), FACTORIES["svd"](best["svd"])],
                                  weights=best["hybrid_blend"]["weights"], mode="blend"), "Hybrid (trộn luật+SVD)"),
         _named(HybridRecommender([make_assoc(best["assoc"], with_fallback=False),
                                   FACTORIES["item_cf"](best["item_cf"])], mode="filter"),
                "Hybrid (luật lọc, ItemCF xếp hạng)"),
+        _named(HybridRecommender([make_assoc(best["assoc"], with_fallback=False),
+                                  FACTORIES["ease"](best["ease"])], mode="filter"),
+               "Hybrid (luật lọc, EASE xếp hạng)"),
     ]
+
+
+def build_cold_start_models(best: dict) -> list:
+    """Các model gợi ý được cho người dùng chưa có trong dữ liệu huấn luyện (chỉ cần danh sách phim đã thích).
+
+    Không có UserCF và SVD: hai model này cần dòng của user trong ma trận lúc huấn luyện.
+    """
+    names = {"Popularity", "AssocRule", "AssocRule (không fallback)", "PairRule", "AdaptiveRule", "ItemCF", "EASE"}
+    return [m for m in build_models(best) if m.name in names]
 
 
 def significance(per_user: pd.DataFrame, reference: str = "AssocRule") -> pd.DataFrame:
@@ -217,18 +260,22 @@ def tune_on(train: pd.DataFrame, split: str, seed: int, quick: bool) -> tuple[di
 
 
 def evaluate_run(best: dict, train: pd.DataFrame, test: pd.DataFrame, seed: int,
-                 rating_metrics: bool) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list]:
-    """Fit mọi model trên train của một lượt và đánh giá một lần trên test. Trả về (results, per_user, groups, models)."""
+                 rating_metrics: bool) -> dict:
+    """Fit mọi model trên train của một lượt và đánh giá một lần trên test.
+
+    Trả về dict: results, per_user, groups, explain (độ phủ giải thích), assoc (model luật đã fit).
+    """
     models = build_models(best, seed=seed)
+    recs: dict = {}
     results, per_user = compare_models(models, train, test, ks=config.TOP_K_LIST,
-                                       rating_metrics=rating_metrics, return_per_user=True)
-    groups = pd.concat([evaluate_by_user_group(m, train, test).assign(model=m.name) for m in models],
-                       ignore_index=True)
-    return results, per_user, groups, models
+                                       rating_metrics=rating_metrics, return_per_user=True, recs_out=recs)
+    assoc = next(m for m in models if m.name == "AssocRule")
+    return {"results": results, "per_user": per_user, "groups": user_group_metrics(per_user, train),
+            "explain": explanation_coverage(recs, assoc), "assoc": assoc}
 
 
 def _run_dir(quick: bool, rating_metrics: bool) -> Path:
-    name = config.DATASET + ("_quick" if quick else "") + ("_rating" if rating_metrics else "")
+    name = f"{config.DATASET}_{RUNS_VERSION}" + ("_quick" if quick else "") + ("_rating" if rating_metrics else "")
     return utils.ensure_dir(config.RESULTS_DIR / "runs" / name)
 
 
@@ -259,7 +306,8 @@ def significance_pooled(per_user_main: pd.DataFrame, by_run: pd.DataFrame, refer
 
 
 def main(quick: bool = False, rating_metrics: bool = False, seeds: list | None = None,
-         temporal: bool = True, tune_per_seed: bool = False, fresh: bool = False) -> None:
+         temporal: bool = True, tune_per_seed: bool = False, fresh: bool = False,
+         cold_start: bool = True) -> None:
     """Chạy giao thức nhiều seed, lưu kết quả từng lượt, gộp mean ± std, kiểm định và vẽ hình."""
     seeds = list(config.SEEDS if seeds is None else seeds)
     ratings = load_all_ratings()
@@ -274,18 +322,20 @@ def main(quick: bool = False, rating_metrics: bool = False, seeds: list | None =
 
     tuning_all, best_rows = [], []
     shared_best = None
-    res_all, pu_all, grp_all, sig_runs = [], [], [], []
+    res_all, pu_all, grp_all, sig_runs, exp_all, cold_all = [], [], [], [], [], []
     # Ví dụ giải thích lấy từ lượt chia chính với seed đầu của config (cố định dù chạy --seeds nào)
     explain_path = run_dir / f"{run_tag(config.MAIN_SPLIT, config.SEEDS[0])}_explanations.csv"
 
     for split, seed in runs:
         tag = run_tag(split, seed)
         paths = {k: run_dir / f"{tag}_{k}" for k in ("comparison.csv", "per_user.parquet", "groups.csv",
-                                                       "significance.csv", "best_params.json")}
+                                                       "significance.csv", "explain_coverage.csv", "best_params.json")}
+        cold_path = run_dir / f"{tag}_cold_start.csv"
         if not fresh and all(p.is_file() for p in paths.values()):
             logger.info("[%s] dùng lại kết quả đã lưu trong %s", tag, run_dir)
             results, groups = pd.read_csv(paths["comparison.csv"]), pd.read_csv(paths["groups.csv"])
             per_user, sig = pd.read_parquet(paths["per_user.parquet"]), pd.read_csv(paths["significance.csv"])
+            explain = pd.read_csv(paths["explain_coverage.csv"])
             best = _load_json(paths["best_params.json"])
         else:
             utils.set_seed(seed)
@@ -311,22 +361,30 @@ def main(quick: bool = False, rating_metrics: bool = False, seeds: list | None =
             else:
                 best = shared_best
 
-            results, per_user, groups, models = evaluate_run(best, train, test, seed, rating_metrics)
+            out = evaluate_run(best, train, test, seed, rating_metrics)
+            results, per_user, groups, explain = out["results"], out["per_user"], out["groups"], out["explain"]
             sig = significance(per_user)
             results.to_csv(paths["comparison.csv"], index=False)
             per_user.to_parquet(paths["per_user.parquet"], index=False)
             groups.to_csv(paths["groups.csv"], index=False)
             sig.to_csv(paths["significance.csv"], index=False)
+            explain.to_csv(paths["explain_coverage.csv"], index=False)
             _save_json(best, paths["best_params.json"])
 
             if run_tag(split, seed) == explain_path.name.removesuffix("_explanations.csv"):
-                assoc = next(m for m in models if m.name == "AssocRule")
                 sample_users = sorted(test[config.COL_USER].unique())[:5]
-                explanation_examples(assoc, movies, sample_users).to_csv(explain_path, index=False)
+                explanation_examples(out["assoc"], movies, sample_users).to_csv(explain_path, index=False)
 
         if shared_best is None and not tune_per_seed:
             shared_best = best
         meta = {"split": split, "seed": seed}
+        if cold_start and split == config.MAIN_SPLIT:
+            if fresh or not cold_path.is_file():
+                logger.info("[%s] mô phỏng người dùng mới, n = %s", tag, config.COLD_START_NS)
+                train, test = make_split(ratings, split=split, seed=seed)
+                evaluate_cold_start(build_cold_start_models(best), train, test, seed=seed).to_csv(cold_path, index=False)
+            cold_all.append(pd.read_csv(cold_path).assign(**meta))
+        exp_all.append(explain.assign(**meta))
         res_all.append(results.assign(**meta))
         pu_all.append(per_user.assign(**meta))
         grp_all.append(groups.assign(**meta))
@@ -361,6 +419,14 @@ def main(quick: bool = False, rating_metrics: bool = False, seeds: list | None =
     groups_main = groups_df[groups_df["split"] == config.MAIN_SPLIT]
     utils.save_result(aggregate_runs(groups_main, by=["user_group", "model"]), "user_group_metrics")
     utils.save_result(groups_df, "user_group_metrics_runs")
+
+    explain_df = pd.concat(exp_all, ignore_index=True)
+    explain_main = explain_df[explain_df["split"] == config.MAIN_SPLIT]
+    utils.save_result(aggregate_runs(explain_main), "explanation_coverage")
+    if cold_all:
+        cold_summary = aggregate_runs(pd.concat(cold_all, ignore_index=True), by=["model", "n_items"])
+        utils.save_result(cold_summary, "cold_start_simulation")
+        utils.save_fig(V.plot_cold_start_curve(cold_summary, "ndcg"), "fig_eval_cold_start_curve")
     if explain_path.is_file():
         utils.save_result(pd.read_csv(explain_path), "explanation_examples")
 
@@ -373,7 +439,7 @@ def main(quick: bool = False, rating_metrics: bool = False, seeds: list | None =
     if (~is_main).any():
         utils.save_fig(V.plot_split_comparison(summary, runs_df[~is_main], "ndcg"), "fig_eval_random_vs_temporal")
 
-    cols = ["model", "precision", "recall", "ndcg", "ndcg_std", "coverage", "fallback_rate",
+    cols = ["model", "precision", "recall", "ndcg", "ndcg_std", "coverage", "long_tail_share", "fallback_rate",
             "rule_user_coverage", "latency_ms_p95", "n_seeds"]
     view = summary[summary["k"] == config.TOP_K][[c for c in cols if c in summary.columns]]
     logger.info("Kết quả tại K=%d (mean qua %d seed):\n%s", config.TOP_K, len(seeds), view.to_string(index=False))
@@ -388,6 +454,7 @@ if __name__ == "__main__":
     parser.add_argument("--no-temporal", action="store_true", help="bỏ lượt chia theo thời gian")
     parser.add_argument("--tune-per-seed", action="store_true", help="tune riêng cho từng lượt chạy")
     parser.add_argument("--fresh", action="store_true", help="không dùng lại kết quả từng lượt đã lưu")
+    parser.add_argument("--no-cold-start", action="store_true", help="bỏ phần mô phỏng người dùng mới")
     args = parser.parse_args()
     main(quick=args.quick, rating_metrics=args.rating_metrics, seeds=args.seeds, temporal=not args.no_temporal,
-         tune_per_seed=args.tune_per_seed, fresh=args.fresh)
+         tune_per_seed=args.tune_per_seed, fresh=args.fresh, cold_start=not args.no_cold_start)

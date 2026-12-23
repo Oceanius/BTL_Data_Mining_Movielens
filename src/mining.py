@@ -112,6 +112,56 @@ def run_eclat(
     return _format_freq_df(res)
 
 
+def run_fpgrowth_projected(
+    transactions: list, min_support: float, max_len: int | None = 3
+) -> pd.DataFrame:
+    """FP-Growth dạng chiếu cơ sở dữ liệu; cùng kết quả và định dạng đầu ra với run_fpgrowth.
+
+    Vẫn chia để trị theo hậu tố như FP-Growth: item xếp theo support giảm dần, với mỗi hậu tố chỉ xét
+    cơ sở dữ liệu điều kiện (các giao dịch chứa hậu tố, giới hạn ở item đứng trước). Khác ở chỗ cơ sở
+    dữ liệu điều kiện lưu bằng ma trận 0/1 thay cho FP-tree, nên đếm được bằng phép nhân ma trận.
+    Hợp với giao dịch dài và max_len nhỏ, là trường hợp của mô hình gợi ý trên ml-1m.
+    """
+    if not transactions:
+        return _empty_freq_df()
+    if not 0 < min_support <= 1:
+        raise ValueError("min_support phải nằm trong khoảng (0, 1].")
+
+    onehot = to_onehot(transactions)
+    n_tx = len(onehot)
+    min_count = max(1, math.ceil(min_support * n_tx - 1e-12))
+    counts = onehot.to_numpy().sum(axis=0)
+    order = np.argsort(-counts, kind="stable")
+    order = order[counts[order] >= min_count]
+    all_items = onehot.columns.to_numpy()[order]
+    supports: list[float] = []
+    itemsets: list[frozenset] = []
+
+    def _grow(db: np.ndarray, items: np.ndarray, suffix: tuple, remaining: float) -> None:
+        cnt = db.sum(axis=0)
+        keep = cnt >= min_count
+        db, items, cnt = db[:, keep], items[keep], cnt[keep]
+        labels = items.tolist()
+        supports.extend((cnt.astype(np.float64) / n_tx).tolist())
+        itemsets.extend(frozenset((i, *suffix)) for i in labels)
+        if remaining <= 1 or len(labels) < 2:
+            return
+        if remaining == 2:                      # tầng cuối: đếm mọi cặp trong một phép nhân
+            pair = db.T @ db
+            a, b = np.nonzero(np.triu(pair >= min_count, 1))
+            supports.extend((pair[a, b].astype(np.float64) / n_tx).tolist())
+            itemsets.extend(frozenset((labels[i], labels[j], *suffix)) for i, j in zip(a.tolist(), b.tolist()))
+            return
+        for k in range(1, len(labels)):
+            _grow(db[db[:, k] > 0, :k], items[:k], (labels[k], *suffix), remaining - 1)
+
+    _grow(onehot.to_numpy()[:, order].astype(np.float32), all_items, (),
+          math.inf if max_len is None else max_len)
+    if not itemsets:
+        return _empty_freq_df()
+    return _format_freq_df(pd.DataFrame({"support": supports, "itemsets": itemsets}))
+
+
 def benchmark(
     transactions: list,
     algos: list,

@@ -16,6 +16,7 @@ from src import config
 from src.config import COL_ITEM, COL_TITLE, COL_USER
 from src.preprocessing import load_processed
 from src.recommenders.assoc_rule import AssocRuleRecommender
+from src.recommenders.ease import EASERecommender
 from src.recommenders.item_cf import ItemCFRecommender
 from src.recommenders.popularity import PopularityRecommender
 from src.recommenders.svd_mf import SVDRecommender
@@ -59,11 +60,13 @@ def load_models():
     models = {
         RULE_MODEL: AssocRuleRecommender(min_support=min_support, min_conf=min_conf, min_lift=1.0,
                                          max_len=3, top_n_items=None,
-                                         fallback=PopularityRecommender(strategy="count")).fit(train_df),
-        "Popularity": PopularityRecommender(strategy="count").fit(train_df),
+                                         algo="fpgrowth_projected",
+                                         fallback=PopularityRecommender(strategy="likes")).fit(train_df),
+        "Popularity": PopularityRecommender(strategy="likes").fit(train_df),
         "Item-CF": ItemCFRecommender(k_neighbors=30).fit(train_df),
         "User-CF": UserCFRecommender(k_neighbors=30).fit(train_df),
-        "SVD": SVDRecommender(n_factors=20).fit(train_df),
+        "SVD": SVDRecommender(n_factors=20, use_bias=False).fit(train_df),
+        "EASE": EASERecommender().fit(train_df),
     }
     return data, models
 
@@ -227,7 +230,7 @@ def page_model_comparison():
     k = st.selectbox("K:", sorted(eval_df["k"].unique()),
                      index=sorted(eval_df["k"].unique()).index(config.TOP_K) if config.TOP_K in set(eval_df["k"]) else 0)
     sub = eval_df[eval_df["k"] == k].set_index("model")
-    metric_cols = [c for c in ["precision", "recall", "hit_rate", "ndcg", "map", "coverage", "novelty",
+    metric_cols = [c for c in ["precision", "recall", "hit_rate", "ndcg", "map", "coverage", "novelty", "long_tail_share",
                                "fallback_rate", "rule_user_coverage", "latency_ms_p95"] if c in sub.columns]
     st.dataframe(sub[metric_cols].round(4), width="stretch")
     if "n_seeds" in sub.columns:

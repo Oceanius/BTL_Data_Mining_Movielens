@@ -59,14 +59,23 @@ python -m pytest                   # test
 - Kiểm tra độ vững: thêm một lượt chia theo thời gian (20% rating mới nhất của mỗi user).
 - Tune một lần trên validation cắt từ train của seed đầu, theo NDCG@10 (lưới trong `config.TUNE_GRID`),
   dùng chung tham số cho mọi lượt; mỗi lượt fit lại trên train và đánh giá một lần trên test.
-- Tùy chọn: `--seeds 42 43` (chỉ chạy vài seed), `--no-temporal`, `--tune-per-seed`, `--fresh`, `--rating-metrics`.
+- Popularity, các model luật, ItemCF, UserCF và EASE cùng dùng dữ liệu "thích" (rating ≥ 4); SVD dùng giá trị rating.
+  RMSE/MAE vì vậy chỉ có ở SVD.
+- Tùy chọn: `--no-cold-start`, `--seeds 42 43` (chỉ chạy vài seed), `--no-temporal`, `--tune-per-seed`, `--fresh`, `--rating-metrics`.
 - Kết quả từng lượt lưu ngay trong `reports/results/runs/`, chạy lại sẽ bỏ qua lượt đã xong (hữu ích khi phiên Kaggle bị ngắt).
+
+**Model được so sánh:** Random, Popularity (số lượt thích), AssocRule (có/không fallback), PairRule (chỉ luật A → B),
+AdaptiveRule (min_support riêng cho từng phim đích, theo Lin 2002), ItemCF, UserCF, SVD, EASE,
+Hybrid trộn luật + SVD, Hybrid luật lọc rồi ItemCF hoặc EASE xếp hạng.
+
+Khai phá trong `run_eval.py` dùng `run_fpgrowth_projected`: cùng tập luật với FP-Growth của mlxtend (có test đối chiếu)
+nhưng lưu cơ sở dữ liệu điều kiện bằng ma trận thay cho FP-tree, nên nhanh hơn nhiều trên ml-1m.
 
 Kết quả trong `reports/results/`:
 `model_comparison.csv` (mean + cột `*_std` qua 5 seed), `model_comparison_runs.csv` (từng lượt),
 `model_comparison_temporal.csv`, `per_user_metrics.parquet`, `significance_tests.csv` (Wilcoxon trên
 NDCG trung bình qua seed của từng user + Holm), `significance_by_run.csv`, `user_group_metrics.csv`,
-`explanation_examples.csv`, `tuning_results.csv`, `best_params.csv`.
+`cold_start_simulation.csv` (người dùng mới chỉ có 1, 3, 5, 10 phim), `explanation_coverage.csv`, `explanation_examples.csv`, `tuning_results.csv`, `best_params.csv`.
 
 ## Cấu trúc
 ```
@@ -86,7 +95,7 @@ reports/         figures/, results/, report_outline.md
 | A (nhóm trưởng) | Hạ tầng + đánh giá | config, utils, recommenders/base, evaluation, split dữ liệu, ghép báo cáo |
 | B | Dữ liệu + EDA | data_loader, preprocessing, eda, notebook 01 |
 | C | Tập phổ biến | transactions, mining, fpgrowth_scratch, notebook 02 |
-| D | Luật + rule-based | rules, assoc_rule, hybrid, notebook 03 |
-| E | Baseline + demo | random_rec, popularity, item_cf, user_cf, svd_mf, streamlit_app |
+| D | Luật + rule-based | rules, assoc_rule (cố định, cặp, adaptive), hybrid, notebook 03 |
+| E | Baseline + demo | random_rec, popularity, item_cf, user_cf, svd_mf, ease, streamlit_app |
 
 Dàn ý báo cáo xem `reports/report_outline.md`.
