@@ -1,0 +1,21 @@
+movie_id,mean_rating,rating_count,title,genres
+2905,4.608695652173913,69,Sanjuro (1962),Action|Adventure
+2019,4.560509554140127,628,Seven Samurai (The Magnificent Seven) (Shichinin no samurai) (1954),Action|Drama
+318,4.554557700942973,2227,"Shawshank Redemption, The (1994)",Drama
+858,4.524966261808367,2223,"Godfather, The (1972)",Action|Crime|Drama
+745,4.52054794520548,657,"Close Shave, A (1995)",Animation|Comedy|Thriller
+50,4.517106001121705,1783,"Usual Suspects, The (1995)",Crime|Thriller
+527,4.510416666666667,2304,Schindler's List (1993),Drama|War
+1148,4.507936507936508,882,"Wrong Trousers, The (1993)",Animation|Comedy
+922,4.491489361702127,470,Sunset Blvd. (a.k.a. Sunset Boulevard) (1950),Film-Noir
+1198,4.477724741447892,2514,Raiders of the Lost Ark (1981),Action|Adventure
+904,4.476190476190476,1050,Rear Window (1954),Mystery|Thriller
+1178,4.473913043478261,230,Paths of Glory (1957),Drama|War
+260,4.453694416583082,2991,Star Wars: Episode IV - A New Hope (1977),Action|Adventure|Fantasy|Sci-Fi
+1212,4.452083333333333,480,"Third Man, The (1949)",Mystery|Thriller
+750,4.4498902706656915,1367,Dr. Strangelove or: How I Learned to Stop Worrying and Love the Bomb (1963),Sci-Fi|War
+720,4.426940639269406,438,Wallace & Gromit: The Best of Aardman Animation (1996),Animation
+1207,4.425646551724138,928,To Kill a Mockingbird (1962),Drama
+3435,4.415607985480944,551,Double Indemnity (1944),Crime|Film-Noir
+912,4.412822049131217,1669,Casablanca (1942),Drama|Romance|War
+670,4.410714285714286,56,"World of Apu, The (Apur Sansar) (1959)",Drama

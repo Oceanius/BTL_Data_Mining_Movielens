@@ -1,0 +1,49 @@
+run,model,best_params
+random_s42,item_cf,"{'k_neighbors': 20, 'sim': 'cosine'}"
+random_s42,user_cf,{'k_neighbors': 100}
+random_s42,svd,"{'n_factors': 20, 'use_bias': False}"
+random_s42,ease,{'reg': 1000}
+random_s42,assoc,"{'min_support': 0.05, 'min_conf': 0.3, 'score_by': 'confidence', 'agg': 'max'}"
+random_s42,pair_rules,"{'min_support': 0.01, 'min_conf': 0.1, 'score_by': 'conf_x_lift', 'agg': 'sum'}"
+random_s42,adaptive,"{'max_rules': 300, 'min_conf': 0.3, 'score_by': 'confidence', 'agg': 'sum'}"
+random_s42,hybrid_blend,"{'weights': [0.3, 0.7]}"
+random_s43,item_cf,"{'k_neighbors': 20, 'sim': 'cosine'}"
+random_s43,user_cf,{'k_neighbors': 100}
+random_s43,svd,"{'n_factors': 20, 'use_bias': False}"
+random_s43,ease,{'reg': 1000}
+random_s43,assoc,"{'min_support': 0.05, 'min_conf': 0.3, 'score_by': 'confidence', 'agg': 'max'}"
+random_s43,pair_rules,"{'min_support': 0.01, 'min_conf': 0.1, 'score_by': 'conf_x_lift', 'agg': 'sum'}"
+random_s43,adaptive,"{'max_rules': 300, 'min_conf': 0.3, 'score_by': 'confidence', 'agg': 'sum'}"
+random_s43,hybrid_blend,"{'weights': [0.3, 0.7]}"
+random_s44,item_cf,"{'k_neighbors': 20, 'sim': 'cosine'}"
+random_s44,user_cf,{'k_neighbors': 100}
+random_s44,svd,"{'n_factors': 20, 'use_bias': False}"
+random_s44,ease,{'reg': 1000}
+random_s44,assoc,"{'min_support': 0.05, 'min_conf': 0.3, 'score_by': 'confidence', 'agg': 'max'}"
+random_s44,pair_rules,"{'min_support': 0.01, 'min_conf': 0.1, 'score_by': 'conf_x_lift', 'agg': 'sum'}"
+random_s44,adaptive,"{'max_rules': 300, 'min_conf': 0.3, 'score_by': 'confidence', 'agg': 'sum'}"
+random_s44,hybrid_blend,"{'weights': [0.3, 0.7]}"
+random_s45,item_cf,"{'k_neighbors': 20, 'sim': 'cosine'}"
+random_s45,user_cf,{'k_neighbors': 100}
+random_s45,svd,"{'n_factors': 20, 'use_bias': False}"
+random_s45,ease,{'reg': 1000}
+random_s45,assoc,"{'min_support': 0.05, 'min_conf': 0.3, 'score_by': 'confidence', 'agg': 'max'}"
+random_s45,pair_rules,"{'min_support': 0.01, 'min_conf': 0.1, 'score_by': 'conf_x_lift', 'agg': 'sum'}"
+random_s45,adaptive,"{'max_rules': 300, 'min_conf': 0.3, 'score_by': 'confidence', 'agg': 'sum'}"
+random_s45,hybrid_blend,"{'weights': [0.3, 0.7]}"
+random_s46,item_cf,"{'k_neighbors': 20, 'sim': 'cosine'}"
+random_s46,user_cf,{'k_neighbors': 100}
+random_s46,svd,"{'n_factors': 20, 'use_bias': False}"
+random_s46,ease,{'reg': 1000}
+random_s46,assoc,"{'min_support': 0.05, 'min_conf': 0.3, 'score_by': 'confidence', 'agg': 'max'}"
+random_s46,pair_rules,"{'min_support': 0.01, 'min_conf': 0.1, 'score_by': 'conf_x_lift', 'agg': 'sum'}"
+random_s46,adaptive,"{'max_rules': 300, 'min_conf': 0.3, 'score_by': 'confidence', 'agg': 'sum'}"
+random_s46,hybrid_blend,"{'weights': [0.3, 0.7]}"
+temporal,item_cf,"{'k_neighbors': 20, 'sim': 'cosine'}"
+temporal,user_cf,{'k_neighbors': 100}
+temporal,svd,"{'n_factors': 20, 'use_bias': False}"
+temporal,ease,{'reg': 1000}
+temporal,assoc,"{'min_support': 0.05, 'min_conf': 0.3, 'score_by': 'confidence', 'agg': 'max'}"
+temporal,pair_rules,"{'min_support': 0.01, 'min_conf': 0.1, 'score_by': 'conf_x_lift', 'agg': 'sum'}"
+temporal,adaptive,"{'max_rules': 300, 'min_conf': 0.3, 'score_by': 'confidence', 'agg': 'sum'}"
+temporal,hybrid_blend,"{'weights': [0.3, 0.7]}"

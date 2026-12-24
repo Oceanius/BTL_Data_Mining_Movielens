@@ -1,0 +1,9 @@
+metric,value
+n_users,6040
+n_movies,3706
+n_ratings,1000209
+n_missing,0
+n_duplicates,0
+time_start,2000-04-25 23:05:32
+time_end,2003-02-28 17:49:50
+sparsity,0.9553163743776871
