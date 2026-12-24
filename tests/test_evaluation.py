@@ -268,10 +268,19 @@ def test_explanation_coverage():
     from src.evaluation import explanation_coverage
 
     class Rules:
+        rules = [0] * 7
         def get_liked_items(self, u): return {u}
         def explained_items(self, liked): return {10: (3, 1), 11: (1, 2)} if 1 in liked else {}
 
-    out = explanation_coverage({"m": {1: [10, 11, 12, 13], 2: [10, 11, 12, 13]}}, Rules(), k=4).iloc[0]
+    class NoRules(Rules):
+        rules = []
+        def explained_items(self, liked): return {}
+
+    table = explanation_coverage({"m": {1: [10, 11, 12, 13], 2: [10, 11, 12, 13]}},
+                                 {"a": Rules(), "b": NoRules()}, k=4)
+    assert table["rule_set"].tolist() == ["a", "b"] and table["n_rules"].tolist() == [7, 0]
+    assert table["explanation_coverage"].iloc[1] == 0.0
+    out = table.iloc[0]
     assert out["explanation_coverage"] == pytest.approx(2 / 8)
     assert out["avg_rules"] == 2.0 and out["avg_antecedent_len"] == 1.5
 

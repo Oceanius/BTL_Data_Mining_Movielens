@@ -49,6 +49,9 @@ def _all_models():
                                       top_n_items=None),
         "hybrid_blend": HybridRecommender([_assoc(), SVDRecommender(n_factors=5)], weights=[0.5, 0.5]),
         "hybrid_filter": HybridRecommender([_assoc(), ItemCFRecommender(k_neighbors=10)], mode="filter"),
+        "hybrid_filter_adaptive": HybridRecommender(
+            [AdaptiveRuleRecommender(max_rules=20, min_conf=0.1, min_count=3), EASERecommender(reg=10.0)],
+            mode="filter"),
     }
 
 

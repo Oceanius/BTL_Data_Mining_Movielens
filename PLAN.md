@@ -93,7 +93,7 @@ Bài toán là gợi ý top-N. Các mô hình dùng dữ liệu "thích" (rating
 | ItemCF, UserCF, SVD, EASE | Baseline, EASE là baseline mạnh nhất | Xong |
 | Hybrid trộn | Trộn điểm AssocRule và SVD | Xong |
 | Hybrid lọc | AssocRule sinh ứng viên, ItemCF hoặc EASE xếp hạng | Xong |
-| Hybrid lọc bằng AdaptiveRule | AdaptiveRule sinh ứng viên, EASE xếp hạng | Chưa làm (mục 8, việc 2) |
+| Hybrid lọc bằng AdaptiveRule | AdaptiveRule sinh ứng viên, EASE xếp hạng | Đã có code, chờ kết quả Kaggle |
 
 **Điểm của luật:** confidence hoặc confidence × lift, gộp bằng max hoặc sum, chọn trên validation.
 
@@ -111,22 +111,22 @@ Bài toán là gợi ý top-N. Các mô hình dùng dữ liệu "thích" (rating
 |---|---|---|---|
 | E1 | EDA: phân bố rating, long tail, độ thưa, thể loại, thời gian | Notebook 01 | Xong |
 | E2a | RQ1: Apriori, FP-Growth, Eclat theo min_support; kiểm tra cùng tập phổ biến | Notebook 02 | Xong |
-| E2b | RQ1: thời gian và bộ nhớ theo số giao dịch | Notebook 02 | Việc 1 |
+| E2b | RQ1: thời gian và bộ nhớ theo số giao dịch | Notebook 02 | Xong |
 | E3 | Phân tích luật: lift, luật cùng series, luật ít hiển nhiên, độ nhạy với ngưỡng | Notebook 03 | Xong |
 | E4 | Tune các mô hình luật và cách chấm điểm trên validation | `run_eval.py` | Xong |
 | E5 | RQ2: so sánh các mô hình, 5 seed và chia theo thời gian | Notebook 04 | Xong |
-| E6 | RQ3: Hybrid lọc rồi xếp hạng, độ trễ và chất lượng | Notebook 04 | Xong với AssocRule; việc 2 bổ sung AdaptiveRule |
+| E6 | RQ3: Hybrid lọc rồi xếp hạng, độ trễ và chất lượng | Notebook 04 | Xong với AssocRule; bản AdaptiveRule đã có code, chờ kết quả Kaggle |
 | E7 | Theo nhóm user và mô phỏng người dùng mới (1, 3, 5, 10 phim) | Notebook 04 | Xong |
 | E8 | Độ phủ giải thích, ví dụ "Vì bạn đã thích…", ứng dụng demo | Notebook 04, app | Xong, trừ F3 |
 | E9 | Luật theo giới tính và nhóm tuổi | Notebook 03 | Việc 4 |
 
 ## 8. Việc còn lại, theo thứ tự
 
-**Việc 1. Đo thời gian theo số giao dịch (E2b, phụ trách C).**
+**Việc 1. Đo thời gian theo số giao dịch (E2b, phụ trách C). Đã xong.**
 Giữ min_support, thay đổi số user (10%, 25%, 50%, 100%). So Apriori, FP-Growth, Eclat về thời gian, bộ nhớ, số tập phổ biến.
 Xong khi: có bảng, hình và nhận xét trong notebook 02.
 
-**Việc 2. Hybrid lọc bằng AdaptiveRule (E6, phụ trách A + D).**
+**Việc 2. Hybrid lọc bằng AdaptiveRule (E6, phụ trách A + D). Đã có code, chờ kết quả Kaggle.**
 Thêm một mô hình vào `run_eval.py`, cùng giao thức ở mục 4. So với EASE và bản lọc bằng AssocRule về NDCG@10, số ứng viên và độ trễ.
 Xong khi: notebook 04 chạy lại đủ 5 seed và kết luận được cập nhật.
 
