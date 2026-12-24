@@ -249,6 +249,22 @@ class AssocRuleRecommender(BaseRecommender):
                             "lift": float(row["lift"]), "support": float(row["support"])})
         return sorted(out, key=lambda d: -d["lift"])
 
+    def related_items(self, movie_id: int, k: int = 10, sort_by: str = "conf_x_lift") -> pd.DataFrame:
+        """Phim thường được thích cùng movie_id: các luật cặp {movie_id} -> B mạnh nhất.
+
+        sort_by: "confidence" | "lift" | "conf_x_lift". Trả về các cột movie_id, support, confidence, lift, conf_x_lift.
+        """
+        if sort_by not in ("confidence", "lift", "conf_x_lift"):
+            raise ValueError("sort_by phải là confidence, lift hoặc conf_x_lift")
+        ptr = self._index.indptr
+        row = self._pos.get(movie_id)
+        rids = np.empty(0, dtype=np.int64) if row is None else self._index.indices[ptr[row]:ptr[row + 1]]
+        rids = rids[self._ant_len[rids] == 1]
+        out = self.rules.iloc[rids][["support", "confidence", "lift"]].reset_index(drop=True)
+        out.insert(0, config.COL_ITEM, [self._cons[r] for r in rids])
+        out["conf_x_lift"] = out["confidence"] * out["lift"]
+        return out.sort_values([sort_by, config.COL_ITEM], ascending=[False, True]).head(k).reset_index(drop=True)
+
     def fallback_rate(self) -> float:
         """Tỉ lệ lần gọi recommend phải dùng fallback."""
         return self._n_fallback / self._n_calls if self._n_calls else 0.0

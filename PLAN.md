@@ -20,7 +20,7 @@ Luật kết hợp dễ đọc và chỉ cần vài phim đầu vào. Các thí 
 |---|---|---|---|
 | F1. Người dùng mới | Chọn vài phim đã thích, nhận ngay gợi ý | Luật + fallback Popularity | Xong |
 | F2. "Vì bạn đã thích…" | Gợi ý của mô hình luật kèm luật sinh ra nó, confidence và lift | `explain()` | Xong |
-| F3. "Thường được thích cùng" | Chọn một phim, xem các phim hay được thích cùng | Luật cặp A → B | Chưa làm (mục 8, việc 3) |
+| F3. "Thường được thích cùng" | Chọn một phim, xem các phim hay được thích cùng | Luật cặp A → B | Xong |
 | F4. Gợi ý cho người dùng cũ | So gợi ý của các mô hình cạnh nhau | Các mô hình ở mục 5 | Xong |
 
 ## 1. Câu hỏi nghiên cứu
@@ -117,7 +117,7 @@ Bài toán là gợi ý top-N. Các mô hình dùng dữ liệu "thích" (rating
 | E5 | RQ2: so sánh các mô hình, 5 seed và chia theo thời gian | Notebook 04 | Xong |
 | E6 | RQ3: Hybrid lọc rồi xếp hạng, độ trễ và chất lượng | Notebook 04 | Xong với AssocRule; bản AdaptiveRule đã có code, chờ kết quả Kaggle |
 | E7 | Theo nhóm user và mô phỏng người dùng mới (1, 3, 5, 10 phim) | Notebook 04 | Xong |
-| E8 | Độ phủ giải thích, ví dụ "Vì bạn đã thích…", ứng dụng demo | Notebook 04, app | Xong, trừ F3 |
+| E8 | Độ phủ giải thích, ví dụ "Vì bạn đã thích…", ứng dụng demo | Notebook 04, app | Xong |
 | E9 | Luật theo giới tính và nhóm tuổi | Notebook 03 | Việc 4 |
 
 ## 8. Việc còn lại, theo thứ tự
@@ -130,7 +130,7 @@ Xong khi: có bảng, hình và nhận xét trong notebook 02.
 Thêm một mô hình vào `run_eval.py`, cùng giao thức ở mục 4. So với EASE và bản lọc bằng AssocRule về NDCG@10, số ứng viên và độ trễ.
 Xong khi: notebook 04 chạy lại đủ 5 seed và kết luận được cập nhật.
 
-**Việc 3. "Thường được thích cùng" trong app (F3, phụ trách E).**
+**Việc 3. "Thường được thích cùng" trong app (F3, phụ trách E). Đã xong.**
 Chọn một phim, hiện các phim có luật cặp mạnh nhất kèm confidence và lift.
 Xong khi: app chạy với ML-1M không lỗi.
 

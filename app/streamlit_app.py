@@ -26,6 +26,7 @@ from src.recommenders.user_cf import UserCFRecommender
 FIGURES_DIR = config.FIGURES_DIR
 RESULTS_DIR = config.RESULTS_DIR
 RULE_MODEL = "Luật kết hợp"
+PAIR_MIN_SUPPORT = 0.01
 
 
 def _mock_data() -> dict:
@@ -69,6 +70,19 @@ def load_models():
         "EASE": EASERecommender().fit(train_df),
     }
     return data, models
+
+
+@st.cache_resource(show_spinner="Đang khai phá luật cặp...")
+def load_pair_model() -> AssocRuleRecommender:
+    """Luật cặp A -> B cho trang "Thường được thích cùng".
+
+    Ngưỡng support thấp hơn mô hình luật chính (theo tham số PairRule đã tune) để phủ được nhiều phim hơn.
+    """
+    data, _ = load_models()
+    min_support = 0.25 if data["is_mock"] else PAIR_MIN_SUPPORT
+    min_lift = 1.0 if data["is_mock"] else config.MIN_LIFT
+    return AssocRuleRecommender(min_support=min_support, min_conf=0.1, min_lift=min_lift, max_len=2, top_n_items=None,
+                                algo="fpgrowth_projected").fit(data["ratings"])
 
 
 def _titles(movies_df: pd.DataFrame) -> dict:
@@ -218,6 +232,46 @@ def page_recommend_by_movies():
                 st.markdown(f"**{idx}. {titles.get(m, m)}**  \n↳ *Phim phổ biến* (chưa có luật khớp với lựa chọn của bạn)")
 
 
+def page_liked_together():
+    """Chọn một phim, hiển thị các phim thường được thích cùng theo luật cặp, kèm confidence và lift."""
+    st.header("🤝 Thường được thích cùng")
+    data, _ = load_models()
+    pair_model = load_pair_model()
+    ratings_df = data["ratings"]
+    titles = _titles(data["movies"])
+
+    # Phim được thích nhiều nhất đứng đầu danh sách
+    liked = ratings_df[ratings_df["rating"] >= pair_model.threshold]
+    n_likes = liked[COL_ITEM].value_counts()
+    n_users = liked[COL_USER].nunique()
+
+    orders = {"Confidence × Lift": "conf_x_lift", "Confidence": "confidence", "Lift": "lift"}
+    col_m, col_s, col_k = st.columns([3, 2, 1])
+    movie = col_m.selectbox("Chọn một bộ phim:", n_likes.index.tolist(), format_func=lambda m: str(titles.get(m, m)))
+    order = col_s.selectbox("Xếp theo:", list(orders))
+    top_k = col_k.slider("Số phim:", 3, 20, 10)
+
+    title, count = titles.get(movie, movie), int(n_likes[movie])
+    st.caption(f"{count:,} trên {n_users:,} người dùng thích phim này.")
+    related = pair_model.related_items(movie, k=top_k, sort_by=orders[order])
+    if related.empty:
+        st.info(f"Chưa có luật nào cho phim này. Một luật cần ít nhất {pair_model.min_support:.0%} người dùng "
+                f"thích cả hai phim, confidence từ {pair_model.min_conf:.0%} và lift từ {pair_model.min_lift:g}.")
+        return
+
+    st.subheader(f"Người thích {title} cũng thường thích")
+    table = pd.DataFrame({
+        "Phim": [str(titles.get(m, m)) for m in related[COL_ITEM]],
+        "Số người thích cả hai": (related["support"] * n_users).round().astype(int),
+        "Confidence": related["confidence"].map("{:.1%}".format),
+        "Lift": related["lift"].round(2),
+    })
+    table.index += 1
+    st.dataframe(table, width="stretch")
+    st.caption("Confidence: tỉ lệ người thích phim đã chọn cũng thích phim này. "
+               "Lift: gấp bao nhiêu lần so với tỉ lệ thích phim này trên toàn bộ người dùng.")
+
+
 def page_model_comparison():
     """Hiển thị bảng và biểu đồ so sánh các model (kết quả của scripts/run_eval.py)."""
     st.header("📈 So sánh hiệu năng các mô hình")
@@ -250,7 +304,8 @@ def main():
         "2. Khám phá Luật kết hợp": page_rules_explorer,
         "3. Gợi ý theo User": page_recommend_by_user,
         "4. Gợi ý theo Phim đã thích": page_recommend_by_movies,
-        "5. So sánh Mô hình": page_model_comparison,
+        "5. Thường được thích cùng": page_liked_together,
+        "6. So sánh Mô hình": page_model_comparison,
     }
     page = st.sidebar.radio("Điều hướng:", list(pages))
     pages[page]()

@@ -273,3 +273,20 @@ def test_adaptive_covers_more_targets_than_global_support():
     adaptive = AdaptiveRuleRecommender(max_rules=10, min_conf=0.5, min_count=3).fit(df)
     assert frozenset({9}) not in set(fixed.rules["consequents"])
     assert frozenset({9}) in set(adaptive.rules["consequents"])
+
+
+def test_related_items_matches_direct_count(ratings):
+    """related_items phải khớp với support, confidence, lift đếm trực tiếp từ tập phim user thích."""
+    model = _assoc(min_support=0.05, min_conf=0.1, min_lift=0.0, max_len=3).fit(ratings)
+    liked = ratings[ratings[COL_RATING] >= 4].groupby(COL_USER)[COL_ITEM].apply(set)
+    has = lambda m: liked.map(lambda s: m in s)
+    out = model.related_items(1, k=50, sort_by="lift")
+    assert len(out) and out["lift"].is_monotonic_decreasing and 1 not in set(out[COL_ITEM])
+    expected = {}
+    for m in range(2, 31):
+        both = (has(1) & has(m)).mean()
+        if both >= 0.05 and both / has(1).mean() >= 0.1:
+            expected[m] = both / has(1).mean() / has(m).mean()
+    assert dict(zip(out[COL_ITEM], out["lift"])) == pytest.approx(expected)
+    assert len(model.related_items(1, k=2)) == 2
+    assert model.related_items(999).empty
