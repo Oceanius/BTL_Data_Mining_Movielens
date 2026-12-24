@@ -65,7 +65,7 @@ logger = utils.get_logger("run_eval")
 ASSOC_MAX_LEN = 3          # vế trái tối đa 2 phim: đủ cho gợi ý, tránh bùng nổ số itemset trên ml-1m
 RULE_ALGO = "fpgrowth_projected"   # cùng tập luật với "fpgrowth" của mlxtend, nhanh hơn nhiều trên giao dịch dài
 TUNE_MAX_USERS = 2000      # số user (lấy mẫu cố định) dùng để chấm điểm khi tune, cho nhanh
-RUNS_VERSION = "v2"        # đổi khi thêm/sửa model, để không dùng lẫn kết quả từng lượt đã lưu của bản cũ
+RUNS_VERSION = "v3"        # đổi khi thêm/sửa model, để không dùng lẫn kết quả từng lượt đã lưu của bản cũ
 
 
 # -----------------------------------------------------------------------------
@@ -95,11 +95,11 @@ def make_pair_rules(params: dict) -> AssocRuleRecommender:
     return make_assoc(params, max_len=2)
 
 
-def make_adaptive(params: dict) -> AdaptiveRuleRecommender:
+def make_adaptive(params: dict, with_fallback: bool = True) -> AdaptiveRuleRecommender:
     """Luật với min_support riêng cho từng phim đích (theo Lin và cộng sự, 2002)."""
     return AdaptiveRuleRecommender(
         max_rules=params["max_rules"], min_conf=params["min_conf"], max_len=ASSOC_MAX_LEN,
-        score_by=params["score_by"], agg=params["agg"], fallback=_fallback(True),
+        score_by=params["score_by"], agg=params["agg"], fallback=_fallback(with_fallback),
     )
 
 
@@ -205,6 +205,9 @@ def build_models(best: dict | None = None, seed: int = config.SEED) -> list:
         _named(HybridRecommender([make_assoc(best["assoc"], with_fallback=False),
                                   FACTORIES["ease"](best["ease"])], mode="filter"),
                "Hybrid (luật lọc, EASE xếp hạng)"),
+        _named(HybridRecommender([make_adaptive(best["adaptive"], with_fallback=False),
+                                  FACTORIES["ease"](best["ease"])], mode="filter"),
+               "Hybrid (luật adaptive lọc, EASE xếp hạng)"),
     ]
 
 
@@ -269,9 +272,11 @@ def evaluate_run(best: dict, train: pd.DataFrame, test: pd.DataFrame, seed: int,
     recs: dict = {}
     results, per_user = compare_models(models, train, test, ks=config.TOP_K_LIST,
                                        rating_metrics=rating_metrics, return_per_user=True, recs_out=recs)
-    assoc = next(m for m in models if m.name == "AssocRule")
+    by_name = {m.name: m for m in models}
+    assoc = by_name["AssocRule"]
+    rule_models = {name: by_name[name] for name in ("AssocRule", "AdaptiveRule")}
     return {"results": results, "per_user": per_user, "groups": user_group_metrics(per_user, train),
-            "explain": explanation_coverage(recs, assoc), "assoc": assoc}
+            "explain": explanation_coverage(recs, rule_models), "assoc": assoc}
 
 
 def _run_dir(quick: bool, rating_metrics: bool) -> Path:
@@ -422,7 +427,7 @@ def main(quick: bool = False, rating_metrics: bool = False, seeds: list | None =
 
     explain_df = pd.concat(exp_all, ignore_index=True)
     explain_main = explain_df[explain_df["split"] == config.MAIN_SPLIT]
-    utils.save_result(aggregate_runs(explain_main), "explanation_coverage")
+    utils.save_result(aggregate_runs(explain_main, by=["rule_set", "model", "k"]), "explanation_coverage")
     if cold_all:
         cold_summary = aggregate_runs(pd.concat(cold_all, ignore_index=True), by=["model", "n_items"])
         utils.save_result(cold_summary, "cold_start_simulation")

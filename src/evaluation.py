@@ -504,25 +504,28 @@ def user_group_metrics(per_user: pd.DataFrame, train: pd.DataFrame, bins: list |
     return out.assign(user_group=out["user_group"].astype(str))
 
 
-def explanation_coverage(recs_by_model: dict, rule_model, k: int = TOP_K) -> pd.DataFrame:
+def explanation_coverage(recs_by_model: dict, rule_models: dict, k: int = TOP_K) -> pd.DataFrame:
     """Độ phủ giải thích: tỉ lệ gợi ý trong top-k có ít nhất một luật khớp với lịch sử thích của user.
 
-    recs_by_model: {tên model: {user_id: danh sách gợi ý}}; rule_model: AssocRuleRecommender đã fit trên cùng train.
-    Mọi model dùng chung một bộ luật nên so sánh được với nhau, kể cả model không dựa trên luật.
+    recs_by_model: {tên model: {user_id: danh sách gợi ý}}; rule_models: {tên bộ luật: model luật đã fit trên cùng train}.
+    Trong mỗi bộ luật (cột rule_set), các model so sánh được với nhau, kể cả model không dựa trên luật.
+    Bộ luật càng nhiều luật thì độ phủ càng dễ cao, nên đọc kèm n_rules.
     avg_rules và avg_antecedent_len chỉ tính trên các gợi ý giải thích được.
     """
     users = {u for recs in recs_by_model.values() for u in recs}
-    explained = {u: rule_model.explained_items(rule_model.get_liked_items(u)) for u in users}
     rows = []
-    for name, recs in recs_by_model.items():
-        n_recs = sum(len(r[:k]) for r in recs.values())
-        hits = [explained[u][m] for u, r in recs.items() for m in r[:k] if m in explained[u]]
-        rows.append({
-            "model": name, "k": k,
-            "explanation_coverage": len(hits) / n_recs if n_recs else 0.0,
-            "avg_rules": float(np.mean([h[0] for h in hits])) if hits else float("nan"),
-            "avg_antecedent_len": float(np.mean([h[1] for h in hits])) if hits else float("nan"),
-        })
+    for rule_set, rule_model in rule_models.items():
+        explained = {u: rule_model.explained_items(rule_model.get_liked_items(u)) for u in users}
+        for name, recs in recs_by_model.items():
+            n_recs = sum(len(r[:k]) for r in recs.values())
+            hits = [explained[u][m] for u, r in recs.items() for m in r[:k] if m in explained[u]]
+            rows.append({
+                "rule_set": rule_set, "model": name, "k": k,
+                "explanation_coverage": len(hits) / n_recs if n_recs else 0.0,
+                "avg_rules": float(np.mean([h[0] for h in hits])) if hits else float("nan"),
+                "avg_antecedent_len": float(np.mean([h[1] for h in hits])) if hits else float("nan"),
+                "n_rules": len(rule_model.rules),
+            })
     return pd.DataFrame(rows)
 
 

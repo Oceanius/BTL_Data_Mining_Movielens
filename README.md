@@ -66,7 +66,7 @@ python -m pytest                   # test
 
 **Model được so sánh:** Random, Popularity (số lượt thích), AssocRule (có/không fallback), PairRule (chỉ luật A → B),
 AdaptiveRule (min_support riêng cho từng phim đích, theo Lin 2002), ItemCF, UserCF, SVD, EASE,
-Hybrid trộn luật + SVD, Hybrid luật lọc rồi ItemCF hoặc EASE xếp hạng.
+Hybrid trộn luật + SVD, Hybrid luật lọc rồi ItemCF hoặc EASE xếp hạng (ứng viên từ AssocRule hoặc AdaptiveRule).
 
 Khai phá trong `run_eval.py` dùng `run_fpgrowth_projected`: cùng tập luật với FP-Growth của mlxtend (có test đối chiếu)
 nhưng lưu cơ sở dữ liệu điều kiện bằng ma trận thay cho FP-tree, nên nhanh hơn nhiều trên ml-1m.
