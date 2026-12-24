@@ -29,7 +29,7 @@ REQUIRED_PACKAGES = ("mlxtend",)
 STEPS = {
     "preprocess": ("run_preprocess.py", lambda: config.PROCESSED_DIR / "train.parquet"),
     "eda": ("run_eda.py", lambda: config.FIGURES_DIR / "fig_eda_rating_hist.png"),
-    "mining": ("run_mining.py", lambda: config.RESULTS_DIR / "mining_benchmark.csv"),
+    "mining": ("run_mining.py", lambda: config.RESULTS_DIR / "mining_scaling.csv"),
     "rules": ("run_rules.py", lambda: config.RESULTS_DIR / "rules_filtered.csv"),
     "eval": ("run_eval.py", lambda: config.RESULTS_DIR / "model_comparison.csv"),
 }
@@ -109,19 +109,21 @@ def _order(steps: list[str]) -> list[str]:
 
 
 def prepare(steps: list[str] | tuple = ("preprocess",), force: bool = False,
-            eval_args: list[str] | None = None) -> None:
+            eval_args: list[str] | None = None, mining_args: list[str] | None = None) -> None:
     """Chuẩn bị gói, dữ liệu thô và kết quả của các bước notebook cần.
 
     steps: các bước trong STEPS; bước tiền đề được thêm tự động.
     force: chạy lại các bước được yêu cầu kể cả khi đã có kết quả (bước tiền đề vẫn được bỏ qua nếu đã có).
     eval_args: tham số bổ sung cho run_eval.py, ví dụ ["--quick"].
+    mining_args: tham số bổ sung cho run_mining.py, ví dụ ["--reuse-benchmark"].
     """
     ensure_packages()
     raw = ensure_raw_data()
     print(f"Bộ dữ liệu: {config.DATASET} | dữ liệu thô: {raw} | kết quả: {config.REPORTS_DIR}")
+    extra = {"eval": eval_args or [], "mining": mining_args or []}
     for step in _order(list(steps)):
         script, done = STEPS[step]
         if done().is_file() and not (force and step in steps):
             print(f"[{step}] đã có kết quả ({done().name}), bỏ qua")
             continue
-        run_script(script, *((eval_args or []) if step == "eval" else []))
+        run_script(script, *extra.get(step, []))

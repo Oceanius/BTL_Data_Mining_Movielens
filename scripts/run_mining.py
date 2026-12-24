@@ -1,6 +1,12 @@
-"""Chạy bước 4-5: tạo giao dịch, khai phá, benchmark. Chạy: python scripts/run_mining.py"""
+"""Chạy bước 4-5: tạo giao dịch, khai phá, benchmark.
+
+Chạy:
+    python scripts/run_mining.py                     # đo lại toàn bộ (ml-1m: hơn 2 giờ, Apriori cần khoảng 28 GB RAM)
+    python scripts/run_mining.py --reuse-benchmark   # dùng lại benchmark theo min_support đã lưu trong reports/
+"""
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -17,11 +23,13 @@ from src.config import (
     MAX_ITEMSET_LEN,
     MIN_SUPPORT_GRID,
     RELEVANT_THRESHOLD,
+    SCALING_FRACTIONS,
     SEED,
     TOP_N_ITEMS,
 )
 from src.mining import (
     benchmark,
+    benchmark_scaling,
     check_same_result,
     closed_itemsets,
     compare_rating_thresholds,
@@ -45,11 +53,29 @@ from src.utils import get_logger, save_fig, save_result, set_seed
 from src.visualization import (
     plot_benchmark,
     plot_itemset_sizes,
+    plot_scaling,
     plot_support_distribution,
 )
 
 
-def main() -> None:
+SAVED_BENCHMARK = ROOT_DIR / "reports" / "results" / "mining_benchmark.csv"
+
+
+def load_saved_benchmark(n_itemsets: int, path: Path = SAVED_BENCHMARK) -> pd.DataFrame | None:
+    """Benchmark theo min_support đã lưu trong repo, hoặc None nếu không có hay không khớp dữ liệu hiện tại.
+
+    n_itemsets: số tập phổ biến vừa khai phá tại DEFAULT_MIN_SUPPORT, dùng để đối chiếu.
+    """
+    if not path.is_file():
+        return None
+    df = pd.read_csv(path)
+    at_default = df.loc[(df["min_support"] - DEFAULT_MIN_SUPPORT).abs() < 1e-9, "num_itemsets"]
+    if set(df["min_support"]) != set(MIN_SUPPORT_GRID) or set(at_default) != {n_itemsets}:
+        return None
+    return df
+
+
+def main(reuse_benchmark: bool = False) -> None:
     """Dựng transactions từ train, chạy Apriori/FP-Growth/Eclat theo MIN_SUPPORT_GRID, lưu benchmark và itemsets."""
     set_seed(SEED)
     logger = get_logger("run_mining")
@@ -113,15 +139,32 @@ def main() -> None:
     )
 
     # 4. Benchmark trên MIN_SUPPORT_GRID
-    bench_df = benchmark(
-        user_tx,
-        algos=["apriori", "fpgrowth", "eclat"],
-        supports=MIN_SUPPORT_GRID,
-        max_len=MAX_ITEMSET_LEN,
-    )
+    bench_df = load_saved_benchmark(len(freq_fp)) if reuse_benchmark else None
+    if bench_df is not None:
+        save_result(bench_df, "mining_benchmark")
+        logger.info("Dùng lại benchmark đã lưu: %s", SAVED_BENCHMARK)
+    else:
+        if reuse_benchmark:
+            logger.warning("Không có benchmark đã lưu khớp với dữ liệu hiện tại, đo lại từ đầu.")
+        bench_df = benchmark(
+            user_tx,
+            algos=["apriori", "fpgrowth", "eclat"],
+            supports=MIN_SUPPORT_GRID,
+            max_len=MAX_ITEMSET_LEN,
+        )
     logger.info("Kết quả benchmark:\n%s", bench_df.to_string(index=False))
 
-    # 5. So sánh ngưỡng rating
+    # 5. Khả năng mở rộng: tăng số giao dịch, giữ nguyên DEFAULT_MIN_SUPPORT
+    scaling_df = benchmark_scaling(
+        user_tx,
+        algos=["apriori", "fpgrowth", "eclat"],
+        fractions=SCALING_FRACTIONS,
+        min_support=DEFAULT_MIN_SUPPORT,
+        max_len=MAX_ITEMSET_LEN,
+    )
+    logger.info("Kết quả theo số giao dịch:\n%s", scaling_df.to_string(index=False))
+
+    # 6. So sánh ngưỡng rating
     thr_df = compare_rating_thresholds(
         train,
         thresholds=[3.5, 4.0, 4.5],
@@ -131,12 +174,16 @@ def main() -> None:
     )
     save_result(thr_df, "rating_threshold_comparison")
 
-    # 6. Vẽ và lưu biểu đồ Phần C
+    # 7. Vẽ và lưu biểu đồ Phần C
     save_fig(plot_itemset_sizes(freq_fp), "fig_c_itemset_sizes")
     save_fig(plot_benchmark(bench_df), "fig_c_benchmark")
+    save_fig(plot_scaling(scaling_df), "fig_c_scaling")
     save_fig(plot_support_distribution(freq_fp), "fig_c_support_dist")
     logger.info("Hoàn tất bước 4-5 (Phần C). Đã lưu bảng kết quả và biểu đồ.")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Khai phá tập phổ biến và benchmark.")
+    parser.add_argument("--reuse-benchmark", action="store_true",
+                        help="dùng lại reports/results/mining_benchmark.csv nếu khớp dữ liệu, không đo lại")
+    main(parser.parse_args().reuse_benchmark)

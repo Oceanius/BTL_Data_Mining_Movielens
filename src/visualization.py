@@ -272,6 +272,33 @@ def plot_benchmark(bench_df: pd.DataFrame) -> Figure:
     return fig
 
 
+def plot_scaling(scaling_df: pd.DataFrame) -> Figure:
+    """Thời gian chạy, RAM, số itemset theo số giao dịch cho từng thuật toán (min_support cố định)."""
+    metrics = [
+        ("time_sec", "Thời gian chạy (giây)", "Thời gian theo số giao dịch"),
+        ("memory_mb", "RAM đỉnh cấp phát (MB)", "RAM theo số giao dịch"),
+        ("num_itemsets", "Số lượng itemset", "Số tập phổ biến theo số giao dịch"),
+    ]
+    _require_columns(scaling_df, ["algorithm", "num_transactions", *(m[0] for m in metrics)])
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.8))
+    for ax, (col, ylabel, title) in zip(axes, metrics):
+        if scaling_df.empty:
+            _show_no_data(ax)
+            continue
+        if col == "num_itemsets":        # mọi thuật toán cho cùng số itemset nên chỉ vẽ một đường
+            grp = scaling_df.drop_duplicates("num_transactions").sort_values("num_transactions")
+            ax.plot(grp["num_transactions"], grp[col], marker="o", color="gray")
+        else:
+            for algo, grp in scaling_df.sort_values("num_transactions").groupby("algorithm"):
+                ax.plot(grp["num_transactions"], grp[col], marker="o", label=algo)
+            ax.legend()
+        ax.set_ylim(bottom=0)
+        ax.set(xlabel="số giao dịch", ylabel=ylabel, title=title)
+        ax.grid(alpha=0.25)
+    fig.tight_layout()
+    return fig
+
+
 def plot_support_distribution(freq: pd.DataFrame) -> Figure:
     """Phân bố support của các itemset."""
     fig, ax = plt.subplots(figsize=(8, 5))

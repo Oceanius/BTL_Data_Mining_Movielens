@@ -36,7 +36,7 @@ Cell đầu của mỗi notebook clone repo (nhánh `main`) vào `/kaggle/workin
 | Notebook | Bước chạy trước |
 |---|---|
 | 01_eda | không có, chỉ cần dữ liệu thô |
-| 02_frequent_itemsets | `run_preprocess`, `run_mining` |
+| 02_frequent_itemsets | `run_preprocess`, `run_mining --reuse-benchmark` (đo lại benchmark: `RERUN_BENCHMARK = True`) |
 | 03_association_rules | `run_preprocess` |
 | 04_recommender_eval | `run_preprocess`, rồi `run_eval` nếu chưa có kết quả (`RUN_EVAL = "auto"`) |
 
