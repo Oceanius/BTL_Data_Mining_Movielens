@@ -54,3 +54,5 @@ def test_prepare_skips_finished_steps(tmp_path, monkeypatch, capsys):
     ns.prepare(["eval"], eval_args=["--quick"])
     assert calls == [("run_eval.py", ("--quick",))]
     assert "bỏ qua" in capsys.readouterr().out
+    ns.prepare(["mining"], mining_args=["--reuse-benchmark"])
+    assert calls[-1] == ("run_mining.py", ("--reuse-benchmark",))

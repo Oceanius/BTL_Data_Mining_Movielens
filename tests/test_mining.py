@@ -84,3 +84,39 @@ def test_projected_fpgrowth_matches_mlxtend(max_len):
     b = run_fpgrowth_projected(tx, 0.1, max_len)
     assert len(a) == len(b) > 0
     assert check_same_result(a, b)
+
+
+def test_benchmark_scaling(monkeypatch):
+    """Đủ dòng cho mỗi (tỉ lệ, thuật toán), số giao dịch tăng dần, các thuật toán cho cùng số itemset."""
+    from src import mining
+
+    saved = {}
+    monkeypatch.setattr(mining, "save_result", lambda df, name: saved.update({name: df}))
+    algos = ["apriori", "fpgrowth", "eclat", "fpgrowth_scratch"]
+    out = mining.benchmark_scaling(_sample_transactions(), algos, [0.5, 1.0], 0.5, repeats=2)
+    assert out["num_transactions"].tolist() == [3] * 4 + [6] * 4
+    assert (out.groupby("num_transactions")["num_itemsets"].nunique() == 1).all()
+    assert (out["time_sec"] > 0).all()
+    assert saved["mining_scaling"] is out
+
+
+def test_benchmark_scaling_rejects_bad_fraction():
+    from src.mining import benchmark_scaling
+
+    with pytest.raises(ValueError):
+        benchmark_scaling(_sample_transactions(), ["eclat"], [1.5], 0.5)
+
+
+def test_load_saved_benchmark_checks_data(tmp_path):
+    """Chỉ dùng lại benchmark khi lưới min_support và số itemset khớp với dữ liệu hiện tại."""
+    from scripts import run_mining as rm
+
+    path = tmp_path / "bench.csv"
+    assert rm.load_saved_benchmark(10, path) is None
+    grid = rm.MIN_SUPPORT_GRID
+    df = pd.DataFrame({"algorithm": "eclat", "min_support": grid, "num_itemsets": 10})
+    df.to_csv(path, index=False)
+    assert len(rm.load_saved_benchmark(10, path)) == len(grid)
+    assert rm.load_saved_benchmark(11, path) is None
+    df.iloc[1:].to_csv(path, index=False)
+    assert rm.load_saved_benchmark(10, path) is None

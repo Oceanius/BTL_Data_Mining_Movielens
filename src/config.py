@@ -58,6 +58,7 @@ RELEVANT_THRESHOLD = 4.0   # rating >= ngưỡng này coi là "thích"
 TOP_N_ITEMS = 500                       # chỉ giữ N phim phổ biến nhất khi tạo one-hot
 MIN_SUPPORT_GRID = [0.2, 0.15, 0.1, 0.07, 0.05]
 DEFAULT_MIN_SUPPORT = 0.1
+SCALING_FRACTIONS = [0.1, 0.25, 0.5, 1.0]   # tỉ lệ số giao dịch khi đo khả năng mở rộng
 MAX_ITEMSET_LEN = 4
 MIN_CONF = 0.6
 MIN_LIFT = 1.2

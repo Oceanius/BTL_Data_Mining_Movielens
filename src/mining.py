@@ -14,7 +14,7 @@ import pandas as pd
 with warnings.catch_warnings():
     from mlxtend.frequent_patterns import apriori, fpgrowth
 
-from .config import COL_ITEM, COL_TITLE, TOP_N_ITEMS
+from .config import COL_ITEM, COL_TITLE, SEED, TOP_N_ITEMS
 from .fpgrowth_scratch import fpgrowth_scratch
 from .transactions import build_user_transactions, limit_to_top_items, to_onehot
 from .utils import save_result
@@ -166,6 +166,37 @@ def run_fpgrowth_projected(
     return _format_freq_df(pd.DataFrame({"support": supports, "itemsets": itemsets}))
 
 
+def _runners(transactions: list, max_len: int | None) -> dict:
+    """{tên thuật toán: hàm chạy theo min_support}. Ma trận one-hot được dựng sẵn, không tính vào thời gian đo."""
+    onehot = to_onehot(transactions)
+
+    def scratch(min_sup):
+        raw = fpgrowth_scratch(transactions, min_support=min_sup)
+        return [k for k in raw if max_len is None or len(k) <= max_len]
+
+    return {
+        "apriori": lambda m: run_apriori(onehot, m, max_len),
+        "fpgrowth": lambda m: run_fpgrowth(onehot, m, max_len),
+        "eclat": lambda m: run_eclat(transactions, m, max_len),
+        "fpgrowth_scratch": scratch,
+    }
+
+
+def _measure(run, min_sup: float, repeats: int = 1) -> dict:
+    """Đo một thuật toán: thời gian (trung vị qua repeats lần), RAM đỉnh và số itemset."""
+    times = []
+    for _ in range(repeats):
+        start = time.perf_counter()
+        res = run(min_sup)
+        times.append(time.perf_counter() - start)
+    # Đo RAM ở lần chạy riêng để tracemalloc không làm sai thời gian
+    tracemalloc.start()
+    run(min_sup)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    return {"time_sec": float(np.median(times)), "memory_mb": peak / 1024**2, "num_itemsets": len(res)}
+
+
 def benchmark(
     transactions: list,
     algos: list,
@@ -173,41 +204,46 @@ def benchmark(
     max_len: int | None = None,
 ) -> pd.DataFrame:
     """Với mỗi (thuật toán, min_support) đo thời gian, RAM đỉnh, số itemset. Lưu bằng save_result."""
-    onehot = to_onehot(transactions)
-
-    def scratch(min_sup):
-        raw = fpgrowth_scratch(transactions, min_support=min_sup)
-        return [k for k in raw if max_len is None or len(k) <= max_len]
-
-    runners = {
-        "apriori": lambda m: run_apriori(onehot, m, max_len),
-        "fpgrowth": lambda m: run_fpgrowth(onehot, m, max_len),
-        "eclat": lambda m: run_eclat(transactions, m, max_len),
-        "fpgrowth_scratch": scratch,
-    }
-    records = []
-    for min_sup in supports:
-        for algo in algos:
-            run = runners[algo]
-            start = time.perf_counter()
-            res = run(min_sup)
-            elapsed = time.perf_counter() - start
-            # Đo RAM ở lần chạy riêng để tracemalloc không làm sai thời gian
-            tracemalloc.start()
-            run(min_sup)
-            peak = tracemalloc.get_traced_memory()[1]
-            tracemalloc.stop()
-            records.append({
-                "algorithm": algo,
-                "min_support": float(min_sup),
-                "time_sec": elapsed,
-                "memory_mb": peak / 1024**2,
-                "num_itemsets": len(res),
-            })
-
-    bench_df = pd.DataFrame(records)
+    runners = _runners(transactions, max_len)
+    bench_df = pd.DataFrame([
+        {"algorithm": algo, "min_support": float(min_sup), **_measure(runners[algo], min_sup)}
+        for min_sup in supports for algo in algos
+    ])
     save_result(bench_df, "mining_benchmark")
     return bench_df
+
+
+def benchmark_scaling(
+    transactions: list,
+    algos: list,
+    fractions: list,
+    min_support: float,
+    max_len: int | None = None,
+    repeats: int = 3,
+    seed: int = SEED,
+) -> pd.DataFrame:
+    """Đo thời gian, RAM đỉnh, số itemset khi tăng số giao dịch, giữ nguyên min_support (tỉ lệ).
+
+    Giao dịch được xáo trộn một lần theo seed rồi lấy phần đầu, nên mẫu nhỏ luôn nằm trong mẫu lớn.
+    Báo lỗi nếu các thuật toán không cho cùng số itemset ở một mức. Lưu bằng save_result.
+    """
+    order = np.random.default_rng(seed).permutation(len(transactions))
+    records = []
+    for frac in fractions:
+        if not 0 < frac <= 1:
+            raise ValueError("Mỗi tỉ lệ giao dịch phải nằm trong khoảng (0, 1].")
+        sample = [transactions[i] for i in order[:max(1, round(len(transactions) * frac))]]
+        runners = _runners(sample, max_len)
+        rows = [{"algorithm": algo, "fraction": float(frac), "num_transactions": len(sample),
+                 "min_support": float(min_support), **_measure(runners[algo], min_support, repeats)}
+                for algo in algos]
+        if len({r["num_itemsets"] for r in rows}) > 1:
+            raise RuntimeError(f"Các thuật toán cho số itemset khác nhau ở {len(sample)} giao dịch.")
+        records.extend(rows)
+
+    scaling_df = pd.DataFrame(records)
+    save_result(scaling_df, "mining_scaling")
+    return scaling_df
 
 
 def compare_rating_thresholds(
